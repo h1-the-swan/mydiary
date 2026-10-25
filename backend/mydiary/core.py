@@ -26,32 +26,51 @@ JOPLIN_BASE_URL = os.environ.get("JOPLIN_BASE_URL") or "http://localhost:41184"
 JOPLIN_AUTH_TOKEN = os.environ.get("JOPLIN_AUTH_TOKEN")
 
 
-def reduce_image_size(
-    data: bytes,
-    size: Tuple[int, int] = (512, 512),
-) -> BytesIO:
+def _decode_for_thumbnail(data: bytes, size: Tuple[int, int]) -> Tuple[Image.Image, str]:
+    """Decode an image, upright, at no less than twice `size` (the margin
+    `Image.thumbnail` keeps by default). Returns it with its original format."""
     im = Image.open(BytesIO(data))
     format = im.format
+    if format == "JPEG":
+        # draft mode decodes at a reduced scale, much faster than a full decode.
+        # Either axis may end up as the width after exif_transpose.
+        side = 2 * max(size)
+        im.draft(None, (side, side))
     # https://stackoverflow.com/questions/63947990/why-are-width-and-height-of-an-image-are-inverted-when-loading-using-pil-versus
     im = ImageOps.exif_transpose(im)
+    return im, format
+
+
+def _encode_thumbnail(im: Image.Image, size: Tuple[int, int], format: str) -> bytes:
+    im = im.copy()
     im.thumbnail(size)
     image_bytes = BytesIO()
     im.save(image_bytes, format=format)
     return image_bytes.getvalue()
 
 
+def reduce_image_size(
+    data: bytes,
+    size: Tuple[int, int] = (512, 512),
+) -> bytes:
+    im, format = _decode_for_thumbnail(data, size)
+    return _encode_thumbnail(im, size, format)
+
+
 def reduce_size_recurse(data, size: Tuple[int, int], bytes_threshold: int = 60000):
-    logger.debug(f"reducing image using size parameter: {size}")
-    new_data = reduce_image_size(data, size)
-    if len(new_data) > bytes_threshold:
+    """Thumbnail `data` at `size`, shrinking by 10% a pass until the result is
+    at most `bytes_threshold` bytes. The image is decoded once for all passes."""
+    im, format = _decode_for_thumbnail(data, size)
+    while True:
+        logger.debug(f"reducing image using size parameter: {size}")
+        new_data = _encode_thumbnail(im, size, format)
+        if len(new_data) <= bytes_threshold:
+            logger.debug(f"reduced image to {len(new_data)} bytes")
+            return new_data
         size = (int(size[0] * 0.9), int(size[1] * 0.9))
         logger.debug(
             f"tried to reduce image size but new image ({len(new_data)} bytes) is still over threshold ({bytes_threshold} bytes). trying again with size parameter {size}"
         )
-        return reduce_size_recurse(data, size, bytes_threshold)
-    else:
-        logger.debug(f"reduced image to {len(new_data)} bytes")
-        return new_data
 
 
 def get_last_timezone(dt_str: str, session: Session) -> str:

@@ -83,7 +83,6 @@ class ShrunkPhoto:
 
     data: bytes
     hash: str  # md5 of `data`, which is also its Joplin resource id
-    orig_hash: str  # md5 of the photo as it came in
 
     def image_row(
         self,
@@ -103,7 +102,6 @@ class ShrunkPhoto:
             thumbnail_size=len(self.data),
             joplin_resource_id=resource_id,
             created_at=pendulum.instance(created_at).in_timezone("UTC"),
-            orig_image_hash=self.orig_hash,
         )
 
 
@@ -114,13 +112,11 @@ def shrink_photo(
 ) -> ShrunkPhoto:
     """Scale a photo down until it's under `bytes_threshold` bytes; one
     already under it is left as it is."""
-    orig_hash = hashlib.md5(image_bytes).hexdigest()
     if len(image_bytes) > bytes_threshold:
         image_bytes = reduce_size_recurse(image_bytes, size, bytes_threshold)
     return ShrunkPhoto(
         data=image_bytes,
         hash=hashlib.md5(image_bytes).hexdigest(),
-        orig_hash=orig_hash,
     )
 
 
@@ -216,7 +212,7 @@ def sync_note_images(
                 existing_row.hash = new_image.hash
                 existing_row.thumbnail_size = new_image.thumbnail_size
                 existing_row.joplin_resource_id = new_image.joplin_resource_id
-                existing_row.orig_image_hash = new_image.orig_image_hash
+                existing_row.orig_image_hash = None
                 new_image = existing_row
             if diary_date is not None and is_upload_path(photo_path):
                 new_image.diary_date = diary_date
