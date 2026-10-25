@@ -1418,7 +1418,12 @@ class TestTags:
         import mydiary.api as api_module
         from mydiary.api import get_joplin_port
         from tests.in_memory_joplin import InMemoryJoplin
-        from tests.test_image_sync import FakeNextcloud, IPHONE_PATH_1
+        from mydiary.nextcloud_connector import MyDiaryNextcloud
+        from tests.test_image_sync import IPHONE_PATH_1, small_jpeg
+
+        class FakeNextcloud(MyDiaryNextcloud):
+            def get_image(self, path_to_file):
+                return small_jpeg(path_to_file)
 
         monkeypatch.setattr(api_module, "MyDiaryNextcloud", FakeNextcloud)
         joplin = InMemoryJoplin()
@@ -1440,14 +1445,15 @@ class TestTags:
         import mydiary.api as api_module
         from mydiary.api import get_joplin_port
         from tests.in_memory_joplin import InMemoryJoplin
-        from tests.test_image_sync import FakeNextcloud, small_jpeg
+        from mydiary.nextcloud_connector import MyDiaryNextcloud
+        from tests.test_image_sync import small_jpeg
 
         # a plain def, so waiting on the note lock runs in the threadpool, off the event loop
         assert not inspect.iscoroutinefunction(api_module.upload_images_to_note)
         taken = "mydiary_uploads/2024/05/beach%20day.jpg"
         uploaded = {taken: b"an earlier upload"}
 
-        class UploadingNextcloud(FakeNextcloud):
+        class UploadingNextcloud(MyDiaryNextcloud):
             def mkdirs(self, path):
                 pass
 

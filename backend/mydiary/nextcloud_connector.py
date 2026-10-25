@@ -17,6 +17,7 @@ from PIL import Image
 from io import BytesIO
 
 from .core import reduce_image_size, reduce_size_recurse
+from .photo_source import PhotoKind, ResolvedPhoto
 import logging
 
 root_logger = logging.getLogger()
@@ -29,6 +30,8 @@ logger = root_logger.getChild(__name__)
 NEXTCLOUD_URL = os.environ.get("NEXTCLOUD_URL")
 NEXTCLOUD_USERNAME = os.environ.get("NEXTCLOUD_USERNAME") or "admin"
 NEXTCLOUD_PASSWORD = os.environ.get("NEXTCLOUD_PASSWORD")
+
+UPLOADS_BASEDIR = "mydiary_uploads"
 
 
 _async_client: Optional[httpx.AsyncClient] = None
@@ -188,4 +191,30 @@ class MyDiaryNextcloud:
                 dt=dt, basedir=basedir, mimetype_type=mimetype_type
             ),
             key=self.parse_datetime_from_filepath,
+        )
+
+
+class NextcloudPhotoSource:
+    """A `PhotoSource` whose photo ids are percent-encoded Nextcloud paths.
+
+    The kind comes from the path's top folder, the name from its filename, and
+    an iPhone photo's Capture Time from its filename too."""
+
+    def __init__(self, nextcloud: MyDiaryNextcloud) -> None:
+        self.nextcloud = nextcloud
+
+    def resolve(self, photo_id: str) -> ResolvedPhoto:
+        is_upload = photo_id.startswith(f"{UPLOADS_BASEDIR}/")
+        taken = None
+        if not is_upload:
+            try:
+                taken = self.nextcloud.parse_datetime_from_filepath(photo_id)
+            except Exception:
+                pass
+        return ResolvedPhoto(
+            id=photo_id,
+            name=Path(requests.utils.unquote(photo_id)).stem,
+            capture_time=taken,
+            kind=PhotoKind.UPLOAD if is_upload else PhotoKind.IPHONE,
+            fetch=lambda: self.nextcloud.get_image(photo_id),
         )

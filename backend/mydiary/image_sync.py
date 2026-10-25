@@ -1,49 +1,27 @@
 # -*- coding: utf-8 -*-
 
-DESCRIPTION = """Two-way sync between a set of Nextcloud photo paths and the images section of a Joplin diary note."""
+DESCRIPTION = """Two-way sync between a set of photo ids and the images section of a Joplin diary note."""
 
 import hashlib
 from dataclasses import dataclass
 from datetime import date, datetime
-from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import pendulum
-import requests
 from sqlmodel import Session, select
 
 from .core import reduce_size_recurse
 from .diary_note import DiaryNote, image_resource_ids_of, resource_ref
 from .joplin_port import JoplinPort
 from .models import MyDiaryImage
-from .nextcloud_connector import MyDiaryNextcloud
+from .photo_source import PhotoKind, PhotoSource
 
 import logging
 
 root_logger = logging.getLogger()
 logger = root_logger.getChild(__name__)
 
-PHONE_SYNC_BASEDIR = "H1phone_sync"
-UPLOADS_BASEDIR = "mydiary_uploads"
-
 SECTION_TITLE = "Images"
-
-
-def is_upload_path(nextcloud_path: str) -> bool:
-    return nextcloud_path.startswith(f"{UPLOADS_BASEDIR}/")
-
-
-def capture_time(
-    mydiary_nextcloud: MyDiaryNextcloud, nextcloud_path: Optional[str]
-) -> Optional[datetime]:
-    """When an iPhone photo was taken, from its filename; None for uploads and
-    anything else whose name doesn't carry one."""
-    if not nextcloud_path or is_upload_path(nextcloud_path):
-        return None
-    try:
-        return mydiary_nextcloud.parse_datetime_from_filepath(nextcloud_path)
-    except Exception:
-        return None
 
 
 def place_by_capture_time(
@@ -123,19 +101,22 @@ def shrink_photo(
 def sync_note_images(
     session: Session,
     joplin: JoplinPort,
-    mydiary_nextcloud: MyDiaryNextcloud,
+    photo_source: PhotoSource,
     note_id: str,
-    desired_paths: List[str],
+    desired_ids: List[str],
     diary_date: Optional[date] = None,
     keep_existing: bool = False,
 ) -> dict:
-    """Make the note's images section show exactly desired_paths (percent-encoded).
+    """Make the note's images section show exactly the photos in desired_ids.
 
-    - Paths in desired_paths but not in the note are downloaded, shrunk, uploaded to
+    `photo_source` tells what each id is (see photo_source.py). Rows record the
+    id in `nextcloud_path`.
+
+    - Photos in desired_ids but not in the note are fetched, shrunk, uploaded to
       Joplin, and recorded in the database. New iPhone photos are placed among the
       section's photos by capture time, and new uploads go at the end (see
       `place_by_capture_time`). Photos already in the note keep their order.
-    - Images in the note but not in desired_paths are removed from the section.
+    - Images in the note but not in desired_ids are removed from the section.
       Their Joplin resources are kept (see ADR 0003), so adding one back reuses
       the resource. iPhone-sync rows are deleted from the database;
       upload rows are kept (with joplin_resource_id nulled) so they remain available
@@ -143,7 +124,7 @@ def sync_note_images(
     - Resource ids in the note with no MyDiaryImage row (e.g. from the removed Google
       Photos integration) are preserved in place and never touched.
 
-    With `keep_existing`, desired_paths are added to the photos the note
+    With `keep_existing`, desired_ids are added to the photos the note
     already shows, and nothing is removed.
 
     The write goes through `DiaryNote.edit()`, whose mirror refresh rebuilds
@@ -168,9 +149,9 @@ def sync_note_images(
         }
 
         if keep_existing:
-            desired_paths = list(known_path_to_id) + list(desired_paths)
-        # dedupe desired paths, preserving order
-        desired = list(dict.fromkeys(desired_paths))
+            desired_ids = list(known_path_to_id) + list(desired_ids)
+        # dedupe desired ids, preserving order
+        desired = list(dict.fromkeys(desired_ids))
         to_add = [p for p in desired if p not in known_path_to_id]
         to_remove = {
             rid: img
@@ -189,24 +170,20 @@ def sync_note_images(
 
         added_images: List[MyDiaryImage] = []
         new_resource_ids: List[str] = []
-        for photo_path in to_add:
-            image_name = Path(requests.utils.unquote(photo_path)).stem
-            try:
-                created_at = mydiary_nextcloud.parse_datetime_from_filepath(photo_path)
-            except Exception:
-                created_at = None
-            photo = shrink_photo(mydiary_nextcloud.get_image(photo_path))
-            resource_id = edit.add_resource(photo.data, title=image_name)
+        new_photos = [photo_source.resolve(photo_id) for photo_id in to_add]
+        for resolved in new_photos:
+            photo = shrink_photo(resolved.fetch())
+            resource_id = edit.add_resource(photo.data, title=resolved.name)
             new_image = photo.image_row(
                 resource_id,
-                name=image_name,
-                nextcloud_path=photo_path,
-                created_at=created_at,
+                name=resolved.name,
+                nextcloud_path=resolved.id,
+                created_at=resolved.capture_time,
             )
             # reuse an existing row for this path if one exists (e.g. a previously
             # removed upload being re-selected) instead of inserting a duplicate
             existing_row = session.exec(
-                select(MyDiaryImage).where(MyDiaryImage.nextcloud_path == photo_path)
+                select(MyDiaryImage).where(MyDiaryImage.nextcloud_path == resolved.id)
             ).first()
             if existing_row is not None:
                 existing_row.hash = new_image.hash
@@ -214,7 +191,7 @@ def sync_note_images(
                 existing_row.joplin_resource_id = new_image.joplin_resource_id
                 existing_row.orig_image_hash = None
                 new_image = existing_row
-            if diary_date is not None and is_upload_path(photo_path):
+            if diary_date is not None and resolved.kind is PhotoKind.UPLOAD:
                 new_image.diary_date = diary_date
             session.add(new_image)
             added_images.append(new_image)
@@ -227,15 +204,15 @@ def sync_note_images(
             (
                 rid,
                 None
-                if id_to_image[rid] is None
-                else capture_time(mydiary_nextcloud, id_to_image[rid].nextcloud_path),
+                if id_to_image[rid] is None or not id_to_image[rid].nextcloud_path
+                else photo_source.resolve(id_to_image[rid].nextcloud_path).capture_time,
             )
             for rid in current_ids
             if id_to_image[rid] is None or rid not in to_remove
         ]
         new = [
-            (rid, capture_time(mydiary_nextcloud, path))
-            for rid, path in zip(new_resource_ids, to_add)
+            (rid, resolved.capture_time)
+            for rid, resolved in zip(new_resource_ids, new_photos)
         ]
         final_refs = place_by_capture_time(kept, new)
         # identical image content shares one Joplin resource id, so the same ref
@@ -248,7 +225,10 @@ def sync_note_images(
         # the removed photos' Joplin resources stay (ADR 0003); only the rows
         # change
         for rid, img in to_remove.items():
-            if img.nextcloud_path and is_upload_path(img.nextcloud_path):
+            if (
+                img.nextcloud_path
+                and photo_source.resolve(img.nextcloud_path).kind is PhotoKind.UPLOAD
+            ):
                 img.joplin_resource_id = None
                 session.add(img)
                 continue

@@ -39,9 +39,11 @@ Performance design (added in the 2026-07 overhaul):
 
 Route: `POST /images/sync_note/{note_id}` (`syncNoteImages`), body = the **full desired list** of `nextcloud_path`s. This performs a two-way sync of the note's `## Images` section (service: `sync_note_images` in `backend/mydiary/image_sync.py`). The write is one `DiaryNote.edit()` (see [architecture.md](architecture.md#diary-notes-and-joplin)), so the note is read, written and verified under that note's lock.
 
+`sync_note_images` doesn't talk to Nextcloud itself. It takes a `PhotoSource` (`photo_source.py`), which resolves each photo id to its name, Capture Time, kind (iPhone or Upload) and a callable that fetches its bytes. The routes pass `NextcloudPhotoSource` (`nextcloud_connector.py`), whose ids are the `nextcloud_path`s: the kind comes from the top folder, and the name and Capture Time from the filename.
+
 For each photo being **added**:
 
-1. Full-resolution download from Nextcloud (WebDAV GET).
+1. Full-resolution download from Nextcloud (WebDAV GET), through the photo source's fetch.
 2. Shrink: `shrink_photo` → `reduce_size_recurse` (`core.py`) repeatedly thumbnails (EXIF-rotation-corrected) until ≤ 60000 bytes. It is a pure function returning the bytes and both hashes.
 3. Upload to Joplin as a resource (`edit.add_resource`); the resource id is the md5 of the shrunk bytes. Because the id is content-derived, byte-identical images map to a single Joplin resource. An existing resource is reused instead of re-uploaded (Joplin rejects a duplicate id), and the images section dedupes repeated refs.
 4. `MyDiaryImage` row: `hash` (md5 of shrunk bytes), `nextcloud_path`, `thumbnail_size`, `joplin_resource_id`, `created_at` (parsed from the filename when possible), `diary_date` (uploads only).

@@ -103,7 +103,7 @@ from .models import (
     PracticeRunBase,
     PracticeRun,
 )
-from .nextcloud_connector import MyDiaryNextcloud
+from .nextcloud_connector import UPLOADS_BASEDIR, MyDiaryNextcloud, NextcloudPhotoSource
 from . import spelling_bee
 from . import songs
 from . import lrclib_connector
@@ -1895,7 +1895,7 @@ def upload_images_to_note(
 ):
     """Store uploaded originals in Nextcloud (mydiary_uploads/{YYYY}/{MM}/), then
     run them through the same shrink/database/Joplin pipeline as iPhone photos."""
-    from .image_sync import UPLOADS_BASEDIR, sync_note_images
+    from .image_sync import sync_note_images
 
     diary_date = pendulum.parse(dt).date()
     mydiary_nextcloud = MyDiaryNextcloud()
@@ -1924,9 +1924,9 @@ def upload_images_to_note(
         sync_note_images(
             session=session,
             joplin=joplin,
-            mydiary_nextcloud=mydiary_nextcloud,
+            photo_source=NextcloudPhotoSource(mydiary_nextcloud),
             note_id=note_id,
-            desired_paths=upload_paths,
+            desired_ids=upload_paths,
             diary_date=diary_date,
             keep_existing=True,
         )
@@ -2021,9 +2021,9 @@ def sync_note_images_route(
         return sync_note_images(
             session=session,
             joplin=joplin,
-            mydiary_nextcloud=MyDiaryNextcloud(),
+            photo_source=NextcloudPhotoSource(MyDiaryNextcloud()),
             note_id=note_id,
-            desired_paths=photos,
+            desired_ids=photos,
             diary_date=pendulum.parse(dt).date() if dt else None,
         )
     except LookupError as e:
