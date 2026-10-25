@@ -460,7 +460,6 @@ def test_shrink_photo(rootdir):
     photo = shrink_photo(original)
     assert len(photo.data) <= 60000
     assert photo.hash == hashlib.md5(photo.data).hexdigest()
-    assert photo.orig_hash == hashlib.md5(original).hexdigest()
 
     small = small_jpeg("x")
     assert shrink_photo(small).data == small

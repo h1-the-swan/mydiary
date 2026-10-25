@@ -44,7 +44,7 @@ For each photo being **added**:
 1. Full-resolution download from Nextcloud (WebDAV GET).
 2. Shrink: `shrink_photo` → `reduce_size_recurse` (`core.py`) repeatedly thumbnails (EXIF-rotation-corrected) until ≤ 60000 bytes. It is a pure function returning the bytes and both hashes.
 3. Upload to Joplin as a resource (`edit.add_resource`); the resource id is the md5 of the shrunk bytes. Because the id is content-derived, byte-identical images map to a single Joplin resource. An existing resource is reused instead of re-uploaded (Joplin rejects a duplicate id), and the images section dedupes repeated refs.
-4. `MyDiaryImage` row: `hash` (md5 of shrunk bytes), `orig_image_hash` (md5 of original), `nextcloud_path`, `thumbnail_size`, `joplin_resource_id`, `created_at` (parsed from the filename when possible), `diary_date` (uploads only).
+4. `MyDiaryImage` row: `hash` (md5 of shrunk bytes), `nextcloud_path`, `thumbnail_size`, `joplin_resource_id`, `created_at` (parsed from the filename when possible), `diary_date` (uploads only).
 5. `![](:/{resource_id})` placed in the `## Images` section by Capture Time (`place_by_capture_time`): directly after the photo with the latest Capture Time before its own, or before the first iPhone Photo if none is earlier. Uploads and unknown refs aren't used as neighbours, and a new Upload goes at the end. Photos already in the section keep their order, so an order set by hand in Joplin survives. The order of the desired list doesn't matter; the iPhone photos tab lists the day's photos oldest first.
 
 For each photo being **removed** (present in the note but not in the desired list):
@@ -109,7 +109,7 @@ These come from the build (2026-08/09) and are easy to break by accident:
 
 ## Database models (`backend/mydiary/models.py`)
 
-- `MyDiaryImage` — one row per image included in (or, for uploads, associated with) a diary entry. Key fields: `nextcloud_path` (canonical identifier), `joplin_resource_id`, `hash`/`orig_image_hash`, `thumbnail_size`, `created_at`, `diary_date` (uploads).
+- `MyDiaryImage` — one row per image included in (or, for uploads, associated with) a diary entry. Key fields: `nextcloud_path` (canonical identifier), `joplin_resource_id`, `hash`, `thumbnail_size`, `orig_image_hash` (no longer written; null on new rows, nothing reads it), `created_at`, `diary_date` (uploads).
 - `JoplinNoteImageLink` — note ↔ image link with `sequence_num` ordering; PK `(joplin_note_id, mydiary_image_id, sequence_num)`.
 - `JoplinNote.has_images` — convenience flag maintained on sync.
 
