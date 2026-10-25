@@ -15,6 +15,7 @@ from mydiary.diary_note import NoteClobbered
 from mydiary.image_sync import place_by_capture_time, shrink_photo, sync_note_images
 from mydiary.joplin_port import JoplinError
 from mydiary.models import JoplinNote, JoplinNoteImageLink, MyDiaryImage, MyDiaryWords
+from mydiary.photo_source import PhotoKind, ResolvedPhoto
 from mydiary.tags import tags_for_target
 from tests.in_memory_joplin import InMemoryJoplin
 
@@ -34,16 +35,28 @@ def small_jpeg(seed: str) -> bytes:
     return buf.getvalue()
 
 
-class FakeNextcloud:
-    def get_image(self, path_to_file: str) -> bytes:
-        return small_jpeg(path_to_file)
+class FakePhotoSource:
+    """Photo ids follow the Nextcloud path conventions, so the tests read the
+    same as the archive they model."""
 
-    def parse_datetime_from_filepath(self, filepath: str, tz: str = "local"):
-        # same filename convention as the real connector
+    def resolve(self, photo_id: str) -> ResolvedPhoto:
         import requests
 
-        name = Path(requests.utils.unquote(filepath)).stem
-        return pendulum.from_format(name, "YY-MM-DD HH-mm-ss SSSS", tz=tz)
+        name = Path(requests.utils.unquote(photo_id)).stem
+        is_upload = photo_id.startswith("mydiary_uploads/")
+        taken = None
+        if not is_upload:
+            try:
+                taken = pendulum.from_format(name, "YY-MM-DD HH-mm-ss SSSS", tz="local")
+            except ValueError:
+                pass
+        return ResolvedPhoto(
+            id=photo_id,
+            name=name,
+            capture_time=taken,
+            kind=PhotoKind.UPLOAD if is_upload else PhotoKind.IPHONE,
+            fetch=lambda: small_jpeg(photo_id),
+        )
 
 
 def make_note_body(*resource_ids: str) -> str:
@@ -121,9 +134,9 @@ def sync(db_session, joplin, note_id, paths, **kwargs):
     return sync_note_images(
         session=db_session,
         joplin=joplin,
-        mydiary_nextcloud=FakeNextcloud(),
+        photo_source=FakePhotoSource(),
         note_id=note_id,
-        desired_paths=paths,
+        desired_ids=paths,
         **kwargs,
     )
 
