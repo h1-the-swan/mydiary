@@ -11,13 +11,14 @@ from datetime import datetime, date
 from pendulum import now
 from pathlib import Path
 
-from sqlalchemy import event, Index, UniqueConstraint
+from sqlalchemy import Enum as SAEnum, event, Index, UniqueConstraint
 from sqlalchemy.orm import reconstructor
 from sqlalchemy.orm.attributes import set_committed_value
 
 from .core import get_hash_from_txt
 from .hashtags import tag_key
 from .markdown_edits import MarkdownDoc
+from .photo_source import PhotoKind
 
 import logging
 
@@ -633,12 +634,27 @@ class TimeZoneChange(SQLModel, table=True):
 
 
 class MyDiaryImageBase(SQLModel):
-    hash: str = Field(index=True)
+    # the shrunk image's hash and size; None for a stored Upload that hasn't
+    # been added to a note yet
+    hash: Optional[str] = Field(default=None, index=True)
     name: Optional[str] = None
     filepath: Optional[str] = None
     nextcloud_path: Optional[str] = None
+    # the Photo's identity in Immich; None until the id remap has run on a row
+    immich_asset_id: Optional[str] = Field(default=None, unique=True, index=True)
+    kind: Optional[PhotoKind] = Field(
+        default=None,
+        index=True,
+        # store the values ("iphone"), not the member names
+        sa_type=SAEnum(
+            PhotoKind,
+            values_callable=lambda kinds: [k.value for k in kinds],
+            native_enum=False,
+            length=16,
+        ),
+    )
     description: Optional[str] = None
-    thumbnail_size: int
+    thumbnail_size: Optional[int] = None
     joplin_resource_id: Optional[str] = Field(index=True, default=None)
     created_at: datetime = Field(
         index=True, sa_type=DateTime

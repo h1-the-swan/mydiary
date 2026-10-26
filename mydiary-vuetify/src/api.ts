@@ -163,13 +163,24 @@ export interface LrclibLyricsRead {
   plain_lyrics: string;
 }
 
+export type PhotoKind = typeof PhotoKind[keyof typeof PhotoKind];
+
+
+export const PhotoKind = {
+  iphone: 'iphone',
+  upload: 'upload',
+  library: 'library',
+} as const;
+
 export interface MyDiaryImageRead {
-  hash: string;
+  hash?: string | null;
   name?: string | null;
   filepath?: string | null;
   nextcloud_path?: string | null;
+  immich_asset_id?: string | null;
+  kind?: PhotoKind | null;
   description?: string | null;
-  thumbnail_size: number;
+  thumbnail_size?: number | null;
   joplin_resource_id?: string | null;
   created_at: string;
   orig_image_hash?: string | null;

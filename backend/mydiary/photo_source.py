@@ -16,6 +16,7 @@ from typing import Callable, Optional, Protocol, runtime_checkable
 class PhotoKind(str, Enum):
     IPHONE = "iphone"
     UPLOAD = "upload"
+    LIBRARY = "library"  # any other image in Immich; mydiary only references it
 
 
 @dataclass(frozen=True)
