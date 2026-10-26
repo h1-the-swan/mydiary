@@ -36,7 +36,7 @@ class NextcloudOriginals:
 def backup_database() -> Path:
     """A consistent copy, even with the backend running."""
     Path(backup_dir).mkdir(exist_ok=True)
-    dest = Path(backup_dir) / f"database_pre_immich_remap_{pendulum.now().strftime('%Y%m%dT%H%M%S')}.db"
+    dest = Path(backup_dir) / f"database_backup_pre_immich_remap_{pendulum.now().strftime('%Y%m%dT%H%M%S')}.db"
     src, dst = sqlite3.connect(sqlite_file_name), sqlite3.connect(dest)
     with dst:
         src.backup(dst)
