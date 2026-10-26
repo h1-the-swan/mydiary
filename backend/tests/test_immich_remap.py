@@ -1,0 +1,214 @@
+# -*- coding: utf-8 -*-
+"""The id remap: giving each existing image row its Immich asset id and kind."""
+
+import io
+from datetime import datetime
+from typing import Dict
+from urllib.parse import unquote
+
+import pytest
+from sqlmodel import Session, select
+
+from mydiary.immich_remap import UPLOADS_ALBUM, remap, run
+from mydiary.models import MyDiaryImage
+from mydiary.photo_source import PhotoKind
+
+from tests.fake_immich import FakeImmich, generated_image
+
+LIBRARY_ID = "11b00000-0000-4000-8000-000000000002"
+# made-up archive names, in the Nextcloud auto-upload pattern
+IPHONE_PATHS = [
+    "H1phone_sync/2001/02/01-02-03%2004-05-06%200001.jpg",
+    "H1phone_sync/2001/02/01-02-03%2009-10-11%200002.jpg",
+    "H1phone_sync/2001/03/01-03-04%2012-00-00%200003.png",
+]
+UPLOAD_PATHS = [
+    "mydiary_uploads/2001/02/first%20upload.jpg",
+    "mydiary_uploads/2001/03/second.jpg",
+]
+
+
+class FakeOriginals:
+    """Upload originals by their Nextcloud path."""
+
+    def __init__(self, files: Dict[str, bytes]) -> None:
+        self.files = files
+
+    def fetch(self, nextcloud_path: str) -> bytes:
+        return self.files[nextcloud_path]
+
+
+def container_path(nextcloud_path: str) -> str:
+    """Where the archive's external library sees an `H1phone_sync/` file."""
+    return "/mnt/nextcloud-photos/" + unquote(nextcloud_path.split("/", 1)[1])
+
+
+def archive_asset(immich: FakeImmich, nextcloud_path: str):
+    path = container_path(nextcloud_path)
+    return immich.add(
+        original_path=path,
+        original_filename=path.rsplit("/", 1)[1],
+        library_id=LIBRARY_ID,
+        local_capture_time=datetime(2001, 2, 3, 4, 5, 6),
+    )
+
+
+def seed(session: Session) -> None:
+    for i, path in enumerate(IPHONE_PATHS + UPLOAD_PATHS):
+        session.add(
+            MyDiaryImage(
+                hash=f"h{i}",
+                name=f"photo {i}",
+                nextcloud_path=path,
+                thumbnail_size=100,
+                joplin_resource_id=f"r{i}",
+                created_at=datetime(2001, 2, 3, 4, 5, 6),
+            )
+        )
+    session.commit()
+
+
+@pytest.fixture
+def session(db_session: Session) -> Session:
+    seed(db_session)
+    return db_session
+
+
+@pytest.fixture
+def immich() -> FakeImmich:
+    immich = FakeImmich()
+    for path in IPHONE_PATHS:
+        archive_asset(immich, path)
+    # an unrelated image in the library, which no row names
+    immich.add(original_path="/data/upload/x/IMG_0009.HEIC", original_filename="IMG_0009.HEIC")
+    return immich
+
+
+@pytest.fixture
+def originals() -> FakeOriginals:
+    return FakeOriginals(
+        {
+            path: generated_image(size=(30 + i, 20))
+            for i, path in enumerate(UPLOAD_PATHS)
+        }
+    )
+
+
+def rows(session: Session) -> Dict[str, tuple]:
+    session.expire_all()
+    return {
+        r.nextcloud_path: (r.immich_asset_id, r.kind)
+        for r in session.exec(select(MyDiaryImage)).all()
+    }
+
+
+def asset_id_at(immich: FakeImmich, nextcloud_path: str) -> str:
+    path = container_path(nextcloud_path)
+    return next(a.id for a in immich.assets.values() if a.original_path == path)
+
+
+class TestDryRun:
+    def test_reports_every_row_matched_and_writes_nothing(self, session, immich, originals):
+        report = remap(session, immich, originals, dry_run=True)
+
+        assert report.ok
+        assert sorted(m.nextcloud_path for m in report.iphone) == sorted(IPHONE_PATHS)
+        assert sorted(m.nextcloud_path for m in report.uploads) == sorted(UPLOAD_PATHS)
+        assert report.unmatched == []
+        assert set(rows(session).values()) == {(None, None)}
+        assert immich.uploads == [] and immich.albums == {}
+
+    def test_reports_an_iphone_row_with_no_asset(self, session, immich, originals):
+        del immich.assets[asset_id_at(immich, IPHONE_PATHS[1])]
+
+        report = remap(session, immich, originals, dry_run=True)
+
+        assert not report.ok
+        assert [u.nextcloud_path for u in report.unmatched] == [IPHONE_PATHS[1]]
+
+    def test_reports_an_upload_whose_original_is_missing(self, session, immich, originals):
+        del originals.files[UPLOAD_PATHS[0]]
+
+        report = remap(session, immich, originals, dry_run=True)
+
+        assert [u.nextcloud_path for u in report.unmatched] == [UPLOAD_PATHS[0]]
+
+    def test_reports_a_row_outside_both_folders(self, session, immich, originals):
+        session.add(
+            MyDiaryImage(hash="x", thumbnail_size=1, created_at=datetime(2001, 1, 1), nextcloud_path=None)
+        )
+        session.commit()
+
+        report = remap(session, immich, originals, dry_run=True)
+
+        assert [u.nextcloud_path for u in report.unmatched] == [None]
+
+    def test_exits_non_zero_when_anything_is_unmatched(self, session, immich, originals):
+        del immich.assets[asset_id_at(immich, IPHONE_PATHS[0])]
+        out = io.StringIO()
+
+        assert run(session, immich, originals, dry_run=True, out=out) != 0
+        assert IPHONE_PATHS[0] in out.getvalue()
+
+    def test_exits_zero_when_everything_matches(self, session, immich, originals):
+        assert run(session, immich, originals, dry_run=True, out=io.StringIO()) == 0
+
+
+class TestRealRun:
+    def test_sets_asset_id_and_kind_on_every_row(self, session, immich, originals):
+        report = remap(session, immich, originals, dry_run=False)
+
+        assert report.ok
+        after = rows(session)
+        for path in IPHONE_PATHS:
+            assert after[path] == (asset_id_at(immich, path), PhotoKind.IPHONE)
+        upload_ids = [after[path][0] for path in UPLOAD_PATHS]
+        assert all(after[path][1] is PhotoKind.UPLOAD for path in UPLOAD_PATHS)
+        assert sorted(upload_ids) == sorted(immich.uploads)
+        assert sorted(immich.albums[UPLOADS_ALBUM]) == sorted(upload_ids)
+        assert [immich.originals[after[p][0]] for p in UPLOAD_PATHS] == [
+            originals.files[p] for p in UPLOAD_PATHS
+        ]
+
+    def test_running_it_again_changes_nothing(self, session, immich, originals):
+        remap(session, immich, originals, dry_run=False)
+        before, uploads, lists = rows(session), list(immich.uploads), immich.list_calls
+
+        report = remap(session, immich, originals, dry_run=False)
+
+        assert report.ok and report.iphone == [] and report.uploads == []
+        assert rows(session) == before
+        assert immich.uploads == uploads
+        assert immich.list_calls == lists  # nothing left to look up
+        assert not report.written
+
+    def test_stops_without_writing_or_uploading_if_any_row_is_unmatched(
+        self, session, immich, originals
+    ):
+        del immich.assets[asset_id_at(immich, IPHONE_PATHS[2])]
+
+        report = remap(session, immich, originals, dry_run=False)
+
+        assert not report.ok
+        assert set(rows(session).values()) == {(None, None)}
+        assert immich.uploads == []
+
+    def test_an_asset_already_given_to_another_row_is_unmatched(self, session, immich, originals):
+        # an Upload whose bytes Immich already holds as an archive photo
+        taken = asset_id_at(immich, IPHONE_PATHS[0])
+        immich.originals[taken] = originals.files[UPLOAD_PATHS[0]]
+
+        report = remap(session, immich, originals, dry_run=False)
+
+        assert [u.nextcloud_path for u in report.unmatched] == [UPLOAD_PATHS[0]]
+        assert set(rows(session).values()) == {(None, None)}
+
+    def test_a_read_only_key_fails_clearly(self, session, originals):
+        immich = FakeImmich(read_only=True)
+        for path in IPHONE_PATHS:
+            archive_asset(immich, path)
+        out = io.StringIO()
+
+        assert run(session, immich, originals, dry_run=False, out=out) != 0
+        assert "permission" in out.getvalue().lower()
+        assert set(rows(session).values()) == {(None, None)}

@@ -22,6 +22,11 @@ services:
       # token_cache/spotify.json, and one stack's refresh invalidates the
       # other's token.
       - MYDIARY_ENABLE_SCHEDULER=0
+      # The worktree reads the real Immich but must not add to it: this key
+      # has no upload or album permissions, so a worktree's uploads fail with
+      # a permission error. It overrides the primary key from backend/.env;
+      # left unset, the key is empty and every Immich call is refused.
+      - IMMICH_API_KEY=${IMMICH_API_KEY_READONLY:-}
     volumes:
       # Mount the primary checkout's token cache, rather than linking it.
       # bootstrap-worktree.sh also leaves host symlinks here for anything run

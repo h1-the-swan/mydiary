@@ -70,6 +70,7 @@ of keys into the base compose file.
 |---|---|
 | the `tailscale` sidecar (gated behind an unused profile) | `TS_HOSTNAME` is hardcoded to `mydiary` and the authkey is reusable, so a second node would race the real one and force a fresh Let's Encrypt fetch, against a limit of 5 failed validations per hour. A worktree stack is localhost-only. |
 | the APScheduler jobs (`MYDIARY_ENABLE_SCHEDULER=0`) | Both stacks would poll Spotify hourly against one shared `token_cache/spotify.json`, and a refresh by one invalidates the other's token. This also stops the OwnTracks and Joplin-note-sync jobs; see [env-vars.md](env-vars.md). |
+| writing to Immich (`IMMICH_API_KEY` replaced by `IMMICH_API_KEY_READONLY` from the root `.env`) | The worktree reads the real photo library, and an experiment must not leave stray assets or albums in it. The read-only key has only `asset.read`, `asset.view` and `asset.download`, so uploads fail with a permission error. `bootstrap-worktree.sh` doesn't write the key; without it every Immich call from the worktree is refused. |
 
 One more thing two stacks would otherwise collide over: Vite's HMR websocket
 can't upgrade through nginx, so the client falls back to the dev server's own
