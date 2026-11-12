@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 from pathlib import Path
 from unittest.mock import patch
 import pytest
@@ -13,6 +14,39 @@ from mydiary.spotify_connector import MyDiarySpotify
 from mydiary.joplin_connector import MyDiaryJoplin
 
 JOPLIN_TEST_NOTEBOOK_ID = "84f655fb941440d78f993adc8bb731b3"
+
+
+@pytest.fixture(autouse=True)
+def _no_network_without_marker(request, monkeypatch):
+    """Refuse outbound connections from any test not marked `external_api`.
+
+    The default run deselects that marker, so an unmarked test that reaches a
+    real service fails here instead of passing or failing on the service's
+    state (an expired token, Joplin not running). Unix sockets stay allowed,
+    since asyncio uses them internally."""
+    if request.node.get_closest_marker("external_api"):
+        return
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def _refuse(sock, address):
+        if sock.family != getattr(socket, "AF_UNIX", None):
+            raise RuntimeError(
+                f"{request.node.nodeid} tried to connect to {address!r}. "
+                "Tests that call a real service need @pytest.mark.external_api; "
+                "otherwise use a fixture or a fake."
+            )
+
+    def guarded_connect(sock, address):
+        _refuse(sock, address)
+        return real_connect(sock, address)
+
+    def guarded_connect_ex(sock, address):
+        _refuse(sock, address)
+        return real_connect_ex(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", guarded_connect_ex)
 
 
 @pytest.fixture(scope="session")
