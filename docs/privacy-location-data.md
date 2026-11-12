@@ -36,16 +36,23 @@ they identify a fixture or a measurement; a date *paired with a place* is not.
 Also avoid baking a location into source as a default — e.g. a map's initial
 centre. `MapSection.vue` opens on a world view and refits to the day's track.
 
-Before committing, sweep the staged diff:
+## The pre-commit hook
 
-```sh
-# any coordinate precise enough to be a real place
-git diff --cached | grep "^+" | grep -oE "\b[0-9]{1,2}\.[0-9]{4,}, ?-?[0-9]{1,3}\.[0-9]{4,}"
-# places you actually go — fill in the alternation yourself
-git diff --cached | grep "^+" | grep -inE "<place>|<place>|<place>"
-```
+`scripts/hooks/pre-commit` sweeps the lines each commit adds and refuses the
+commit when it finds location data. Install it once per clone with
+`scripts/install-hooks.sh`; every worktree shares it. It checks for two things:
 
-The first is the one that catches accidents: anything with four or more decimal
-places is a real location, since the anonymized constants are quoted to three.
-The `public-readme-audit` skill covers the rest — secrets, credentials, PII,
-internal hostnames.
+- **Coordinates**: a lat, lon pair with four or more decimal places, which is
+  precise enough to be a real place. Pairs near the `HOME` and `FAR` anchors
+  above pass, since cases built as offsets from them are anonymized by
+  construction. So does any line carrying the comment `privacy: synthetic`,
+  for a made-up coordinate elsewhere.
+- **Places you actually go**, listed one regex per line (matched
+  case-insensitively, `#` for comments) in `.scratch/privacy-places.txt` in
+  the primary checkout. The file is untracked because the list would itself be
+  an itinerary. Without it, this check is skipped.
+
+`git commit --no-verify` skips the hook for a false positive the pragma can't
+cover. The hook only sees what it can match, so a date paired with a place in
+prose still needs a read of the diff. The `public-readme-audit` skill covers
+the rest: secrets, credentials, PII, internal hostnames.
