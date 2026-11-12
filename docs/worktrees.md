@@ -88,6 +88,14 @@ worktree's database happens to contain. Point
 `JOPLIN_NOTEBOOK_ID` at a scratch notebook if a feature needs to exercise those
 paths.
 
+With a scratch notebook, the date-addressed writes resolve their note inside
+it. The routes that take a note id instead (`POST /images/upload/{note_id}` and
+`POST /images/sync_note/{note_id}`) get their note through `DiaryNote.get`,
+which answers 404 for any note that isn't the Diary Note for its date in the
+configured notebook. So a real note's id, which a `--db snapshot` database
+holds in its `joplinnote` table, can't be used to edit the real diary from a
+scratch-notebook stack.
+
 ## After merging one back
 
 The worktree's stack ran on its own copy of the database and its own container
