@@ -52,3 +52,7 @@ The backlog, specs and issues live as local markdown under `.scratch/` (gitignor
 ### Domain docs
 
 Single-context: `CONTEXT.md` + `docs/adr/` at the repo root (created lazily when needed). See [docs/agents/domain.md](docs/agents/domain.md).
+
+### Code review
+
+When reviewing a diff, apply [docs/agents/writing-standards.md](docs/agents/writing-standards.md) to its comments, docstrings and docs, alongside the Key Conventions above for its code.
