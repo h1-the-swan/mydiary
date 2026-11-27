@@ -78,7 +78,7 @@ def compare(nextcloud_paths: Mapping[date, List[str]], assets: Iterable[PhotoAss
                 unindexed_by_number[img_number(f)].append(f)
 
     def has_match_in(asset: PhotoAsset, others: Dict[str, List[PhotoAsset]]) -> bool:
-        return any(same_photo(asset, o) for o in others.get(img_number(asset.original_filename), []))
+        return any(_same_photo_or_name(asset, o) for o in others.get(img_number(asset.original_filename), []))
 
     def has_name_match(upload: PhotoAsset) -> bool:
         return any(_name_matches(n, upload) for n in unindexed_by_number.get(img_number(upload.original_filename), []))
@@ -106,6 +106,19 @@ def compare(nextcloud_paths: Mapping[date, List[str]], assets: Iterable[PhotoAss
                 report.missing.append(f.original_filename)
         reports.append(report)
     return reports
+
+
+def _same_photo_or_name(a: PhotoAsset, b: PhotoAsset) -> bool:
+    """`same_photo`, or failing that `_name_matches` on whichever of the two
+    has an archive name. An archive copy without an EXIF date is dated by when
+    Nextcloud wrote the file, which can be weeks after the photo was taken;
+    the time in its name is the phone's creation time."""
+    if same_photo(a, b):
+        return True
+    for archive, upload in ((a, b), (b, a)):
+        if _name_time(archive.original_filename) is not None and _name_matches(archive.original_filename, upload):
+            return True
+    return False
 
 
 def _name_time(filename: str) -> Optional[datetime]:
