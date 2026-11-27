@@ -78,6 +78,24 @@ def test_a_saved_image_without_an_exif_date_still_matches_its_upload():
     assert [(r.missing, r.immich_only) for r in reports] == [([], []), ([], [])]
 
 
+def test_an_archive_copy_dated_by_a_late_file_write_is_matched_by_its_name():
+    # no EXIF date, and Nextcloud wrote the file weeks later, so the archive
+    # copy's Capture Time is past same_photo's window; its name keeps the time
+    immich = FakeImmich()
+    immich.add(
+        original_filename="01-02-03 20-42-22 0042.jpg",
+        original_path="/mnt/nextcloud-photos/2001/02/01-02-03 20-42-22 0042.jpg",
+        library_id=LIBRARY_ID,
+        local_capture_time=datetime(2001, 3, 30, 0, 6, 54),
+        exif_make=None,
+    )
+    immich.add(original_filename="IMG_0042.JPG", local_capture_time=datetime(2001, 2, 4, 1, 42, 22), exif_make=None)
+
+    reports = compare({DAY: [nextcloud_path("01-02-03 20-42-22 0042.jpg")], date(2001, 2, 4): []}, immich.list_assets())
+
+    assert [(r.missing, r.immich_only) for r in reports] == [([], []), ([], [])]
+
+
 def test_a_file_the_archive_library_has_not_indexed_is_matched_by_its_name():
     # after the move, the folder Nextcloud recreates isn't in Immich at all;
     # the name's time can be hours off, by the phone's time zone
