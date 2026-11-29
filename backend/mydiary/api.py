@@ -28,7 +28,7 @@ import pydantic
 from contextlib import asynccontextmanager, contextmanager
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import desc, all_, String, cast
+from sqlalchemy import desc, all_
 from sqlalchemy.sql.functions import count
 from sqlalchemy.orm import make_transient_to_detached
 from sqlmodel import Field, SQLModel
@@ -56,6 +56,7 @@ from .tags import (
     delete_tag,
     edit_tag,
     find_tags,
+    has_all_tags,
     kind_for,
     namespace_label,
     namespaces,
@@ -66,7 +67,6 @@ from .tags import (
     tag_targets,
     tags_for_target,
     tags_for_targets,
-    targets_with_all_tags,
 )
 from .models import (
     Recipe,
@@ -1073,9 +1073,7 @@ def read_pocket_articles(
         stmt = stmt.where(PocketArticle.status.in_([PocketStatusEnum(s) for s in status]))
     if tags:
         stmt = stmt.where(
-            cast(PocketArticle.id, String).in_(
-                targets_with_all_tags(session, "article", tags.split(","))
-            )
+            has_all_tags(session, PocketArticle.id, "article", tags.split(","))
         )
 
     if dateMin:

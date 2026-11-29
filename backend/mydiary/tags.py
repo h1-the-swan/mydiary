@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from sqlalchemy import false, func, or_
+from sqlalchemy import ColumnElement, Select, String, cast, false, func, or_
 from sqlmodel import Session, select
 
 from .hashtags import parse_hashtags, parse_key, slugify_tag, tag_key
@@ -411,13 +411,19 @@ def tags_for_targets(
     return out
 
 
-def targets_with_all_tags(session: Session, target_type: str, keys: Iterable[str]):
+def targets_with_all_tags(
+    session: Session, target_type: str, keys: Iterable[str]
+) -> Select:
     """A SELECT of the ids of things of `target_type` carrying every one of
-    `keys`, whatever the links' sources, for use as `<id column>.in_(...)`.
+    `keys`, whatever the links' sources. The ids are strings, as
+    `TagLink.target_id` stores them; `has_all_tags` does the cast for a filter
+    on a table's own id column.
 
     Returned unexecuted, so a caller filters in the same query and a large
     match never becomes a list of bound parameters. A key that cannot be
-    parsed, or names no tag, matches nothing. A repeated key counts once."""
+    parsed, or names no tag, matches nothing, and so does an empty `keys`. A
+    repeated key counts once. An unregistered `target_type` is
+    UnknownTargetType."""
     kind_for(target_type)
     tag_ids = set()
     for key in keys:
@@ -428,11 +434,26 @@ def targets_with_all_tags(session: Session, target_type: str, keys: Iterable[str
         if tag is None:
             return select(TagLink.target_id).where(false())
         tag_ids.add(tag.id)
+    if not tag_ids:
+        return select(TagLink.target_id).where(false())
     return (
         select(TagLink.target_id)
         .where(TagLink.target_type == target_type, TagLink.tag_id.in_(tag_ids))
         .group_by(TagLink.target_id)
         .having(func.count(func.distinct(TagLink.tag_id)) == len(tag_ids))
+    )
+
+
+def has_all_tags(
+    session: Session, id_column: Any, target_type: str, keys: Iterable[str]
+) -> ColumnElement[bool]:
+    """A WHERE clause on `id_column` keeping the rows of `target_type` that
+    carry every one of `keys`, as `targets_with_all_tags` matches them, e.g.
+    `select(PocketArticle).where(has_all_tags(session, PocketArticle.id,
+    "article", keys))`. The column is cast to a string to compare with
+    `TagLink.target_id`, so any id type works."""
+    return cast(id_column, String).in_(
+        targets_with_all_tags(session, target_type, keys)
     )
 
 

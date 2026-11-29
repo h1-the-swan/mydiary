@@ -6,7 +6,15 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from mydiary.models import Dog, JoplinNote, PerformSong, Tag, TagLink
+from mydiary.models import (
+    Dog,
+    JoplinNote,
+    PerformSong,
+    PocketArticle,
+    PocketStatusEnum,
+    Tag,
+    TagLink,
+)
 from mydiary.tags import (
     ENTITY_KINDS,
     UnknownTargetType,
@@ -17,6 +25,7 @@ from mydiary.tags import (
     edit_tag,
     find_tags,
     get_or_create_tag,
+    has_all_tags,
     namespaces,
     resolve_tag,
     set_target_tags,
@@ -333,6 +342,40 @@ class TestTargetsWithAllTags:
     def test_unknown_target_type(self, db_session: Session):
         with pytest.raises(UnknownTargetType):
             targets_with_all_tags(db_session, "unicorn", ["news"])
+
+    def test_no_keys_matches_nothing(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", []) == []
+
+
+class TestHasAllTags:
+    def _seed(self, session: Session):
+        for i in (1, 2, 3):
+            session.add(
+                PocketArticle(
+                    id=i, given_title=f"A{i}", resolved_title=f"A{i}",
+                    url=f"https://example.com/{i}", favorite=False,
+                    status=PocketStatusEnum.UNREAD,
+                )
+            )
+        session.commit()
+        set_target_tags(session, "article", "1", ["news", "internet"])
+        set_target_tags(session, "article", "2", ["news"])
+
+    def _ids(self, session: Session, keys):
+        stmt = select(PocketArticle.id).where(
+            has_all_tags(session, PocketArticle.id, "article", keys)
+        )
+        return sorted(session.exec(stmt).all())
+
+    def test_filters_an_integer_id_column(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, ["news"]) == [1, 2]
+        assert self._ids(db_session, ["news", "internet"]) == [1]
+
+    def test_an_unknown_key_matches_nothing(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, ["news", "nothing"]) == []
 
 
 class TestEditTag:
