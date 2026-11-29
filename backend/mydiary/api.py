@@ -28,7 +28,7 @@ import pydantic
 from contextlib import asynccontextmanager, contextmanager
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import desc, all_, String, cast, or_
+from sqlalchemy import desc, all_, String, cast
 from sqlalchemy.sql.functions import count
 from sqlalchemy.orm import make_transient_to_detached
 from sqlmodel import Field, SQLModel
@@ -55,6 +55,7 @@ from .tags import (
     UnknownTargetType,
     delete_tag,
     edit_tag,
+    find_tags,
     kind_for,
     namespace_label,
     namespaces,
@@ -867,27 +868,17 @@ def read_tags(
     offset: int = 0,
     limit: int = Query(default=1000, le=5000),
 ):
-    stmt = select(Tag)
-    if namespace is not None:
-        stmt = stmt.where(Tag.namespace == namespace)
-    if q:
-        like = f"%{q.strip().lower()}%"
-        stmt = stmt.where(
-            or_(
-                func.lower(Tag.name).like(like),
-                Tag.slug.like(like),
-                Tag.namespace.like(like),
-            )
+    try:
+        tags = find_tags(
+            session,
+            namespace=namespace,
+            q=q,
+            target_type=target_type,
+            offset=offset,
+            limit=limit,
         )
-    if target_type is not None:
-        _kind_or_404(target_type)
-        stmt = stmt.where(
-            Tag.id.in_(
-                select(TagLink.tag_id).where(TagLink.target_type == target_type)
-            )
-        )
-    stmt = stmt.order_by(Tag.namespace, Tag.slug).offset(offset).limit(limit)
-    tags = session.exec(stmt).all()
+    except UnknownTargetType as e:
+        raise HTTPException(status_code=404, detail=str(e))
     counts = tag_link_counts(session)
     return [_tag_read(tag, counts) for tag in tags]
 

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
 from .hashtags import parse_hashtags, parse_key, slugify_tag, tag_key
@@ -313,6 +313,42 @@ def edit_tag(
     else:
         session.flush()
     return tag
+
+
+def find_tags(
+    session: Session,
+    *,
+    namespace: Optional[str] = None,
+    q: Optional[str] = None,
+    target_type: Optional[str] = None,
+    offset: int = 0,
+    limit: int = 1000,
+) -> List[Tag]:
+    """Tags filtered for the index, ordered by namespace then slug (so bare
+    tags come first).
+
+    `namespace` is exact, "" for bare tags. `q` is a substring of the name,
+    slug or namespace, case ignored. `target_type` keeps tags attached to at
+    least one thing of that kind; an unregistered one is UnknownTargetType."""
+    stmt = select(Tag)
+    if namespace is not None:
+        stmt = stmt.where(Tag.namespace == namespace)
+    if q:
+        like = f"%{q.strip().lower()}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(Tag.name).like(like),
+                Tag.slug.like(like),
+                Tag.namespace.like(like),
+            )
+        )
+    if target_type is not None:
+        kind_for(target_type)
+        stmt = stmt.where(
+            Tag.id.in_(select(TagLink.tag_id).where(TagLink.target_type == target_type))
+        )
+    stmt = stmt.order_by(Tag.namespace, Tag.slug).offset(offset).limit(limit)
+    return list(session.exec(stmt).all())
 
 
 def tag_link_counts(session: Session) -> Dict[int, int]:

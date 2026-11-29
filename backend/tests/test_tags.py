@@ -15,6 +15,7 @@ from mydiary.tags import (
     TagWrittenInNotes,
     delete_tag,
     edit_tag,
+    find_tags,
     get_or_create_tag,
     namespaces,
     resolve_tag,
@@ -244,6 +245,48 @@ class TestLookups:
         delete_tag(db_session, tag_by_key(db_session, "a"))
         assert tag_by_key(db_session, "a") is None
         assert [t.key for t, _ in tags_for_target(db_session, "article", "1")] == ["b"]
+
+
+class TestFindTags:
+    def _seed(self, session: Session):
+        set_target_tags(session, "song", "7", ["rock", "dog:ruffles"])
+        set_target_tags(session, "article", "1", ["Saved For Later"], source="pocket", raw_names=True)
+        get_or_create_tag(session, "book", "lonely")
+
+    def test_everything_bare_tags_first_then_by_namespace_and_slug(self, db_session: Session):
+        self._seed(db_session)
+        assert [t.key for t in find_tags(db_session)] == [
+            "rock",
+            "saved-for-later",
+            "book:lonely",
+            "dog:ruffles",
+        ]
+
+    def test_exact_namespace_and_empty_for_bare(self, db_session: Session):
+        self._seed(db_session)
+        assert [t.key for t in find_tags(db_session, namespace="dog")] == ["dog:ruffles"]
+        assert [t.key for t in find_tags(db_session, namespace="")] == ["rock", "saved-for-later"]
+        assert find_tags(db_session, namespace="do") == []
+
+    def test_q_matches_name_slug_or_namespace_ignoring_case(self, db_session: Session):
+        self._seed(db_session)
+        assert [t.key for t in find_tags(db_session, q="RUFF")] == ["dog:ruffles"]
+        assert [t.key for t in find_tags(db_session, q=" for later ")] == ["saved-for-later"]
+        assert [t.key for t in find_tags(db_session, q="boo")] == ["book:lonely"]
+
+    def test_target_type_keeps_tags_on_that_kind(self, db_session: Session):
+        self._seed(db_session)
+        assert [t.key for t in find_tags(db_session, target_type="song")] == ["rock", "dog:ruffles"]
+        assert find_tags(db_session, target_type="recipe") == []
+        with pytest.raises(UnknownTargetType):
+            find_tags(db_session, target_type="unicorn")
+
+    def test_offset_and_limit(self, db_session: Session):
+        self._seed(db_session)
+        assert [t.key for t in find_tags(db_session, offset=1, limit=2)] == [
+            "saved-for-later",
+            "book:lonely",
+        ]
 
 
 class TestEditTag:
