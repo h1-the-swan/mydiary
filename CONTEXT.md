@@ -91,3 +91,21 @@ _Avoid_: learned at
 **Reference Recording**:
 The Spotify track a PerformSong is learned from. It may be a cover or a live version and need not be the original. A PerformSong has at most one, and its name and artist can seed the PerformSong's own.
 _Avoid_: Spotify ID (when the recording is meant), original, source track
+
+### Spelling Bee
+
+**Puzzle**:
+One date's Spelling Bee game. A date has exactly one Puzzle, so every Miss recorded for a date must fit the same Hive.
+_Avoid_: game, bee (when one day's puzzle is meant)
+
+**Hive**:
+A Puzzle's seven letters: one centre letter that every answer uses, and six outer letters. The Hive is *exact* when the diarist recorded the letters, and *inferred* when it is worked out from the Puzzle's Misses.
+_Avoid_: letters (unqualified), board
+
+**Miss**:
+One answer the diarist didn't find, on one date. The same word missed on two dates is two Misses.
+_Avoid_: missed word (when one date's occurrence is meant), wrong answer
+
+**Times missed**:
+How many dates a word has been a Miss. A word is *already missed* when it is a Miss on a date other than the one being entered.
+_Avoid_: miss count, frequency

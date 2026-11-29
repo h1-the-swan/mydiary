@@ -784,6 +784,46 @@ class TestSpellingBee:
         assert len(data["groups"]) == 2
         assert {"ABROAD", "BAOBAB", "TABOO"} in [set(g) for g in data["groups"]]
 
+    def test_preview_counts_how_often_each_word_was_missed_on_other_dates(
+        self, session: Session, client: TestClient
+    ):
+        self._seed(session, "2026-08-01", ["CANDID", "CADDY"])
+        self._seed(session, "2026-08-04", ["CANDID"])
+        self._seed(session, "2026-08-07", ["CADDY"])
+        response = client.post(
+            "/spellingbee/misses/check",
+            json={"puzzle_date": "2026-08-07", "words": ["CANDID", "CADDY", "DYADIC"]},
+        )
+        # CADDY's miss on the date being entered is not counted
+        assert response.json()["missed_on_other_dates"] == {
+            "CANDID": 2,
+            "CADDY": 1,
+            "DYADIC": 0,
+        }
+
+    def test_preview_reports_the_most_any_word_has_been_missed(
+        self, session: Session, client: TestClient
+    ):
+        # the most-missed word needn't be one of the words being entered, and
+        # every date counts, the one being entered included
+        for dt in ["2026-08-01", "2026-08-04", "2026-08-07"]:
+            self._seed(session, dt, ["CADDY"])
+        self._seed(session, "2026-08-01", ["CANDID"])
+        response = client.post(
+            "/spellingbee/misses/check",
+            json={"puzzle_date": "2026-08-07", "words": ["CANDID"]},
+        )
+        assert response.json()["max_times_missed"] == 3
+
+    def test_preview_max_times_missed_is_zero_with_no_misses(
+        self, session: Session, client: TestClient
+    ):
+        response = client.post(
+            "/spellingbee/misses/check",
+            json={"puzzle_date": "2026-08-07", "words": ["CANDID"]},
+        )
+        assert response.json()["max_times_missed"] == 0
+
     def test_preview_writes_nothing(self, session: Session, client: TestClient):
         client.post(
             "/spellingbee/misses/check",

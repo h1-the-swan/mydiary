@@ -457,6 +457,10 @@ class SpellingBeeAddPreview(SQLModel):
     combined_letters: List[str]
     center_candidates: List[str]
     groups: List[List[str]]  # words split into the puzzles they look like
+    # per valid word: how many *other* dates it is already a miss on
+    missed_on_other_dates: Dict[str, int]
+    # the most dates any one word has been a miss on, across every date
+    max_times_missed: int
 
 
 class SpellingBeePuzzleRead(SpellingBeePuzzleBase):
@@ -2705,6 +2709,25 @@ def preview_spelling_bee_misses(
     )
     combined = sorted(existing) + new_words
 
+    missed_on_other_dates = dict.fromkeys(valid, 0)
+    if valid:
+        rows = session.exec(
+            select(SpellingBeeMiss.word, func.count())
+            .where(
+                SpellingBeeMiss.word.in_(valid),
+                SpellingBeeMiss.puzzle_date != payload.puzzle_date,
+            )
+            .group_by(SpellingBeeMiss.word)
+        ).all()
+        missed_on_other_dates.update(dict(rows))
+    per_word = (
+        select(func.count().label("n"))
+        .select_from(SpellingBeeMiss)
+        .group_by(SpellingBeeMiss.word)
+        .subquery()
+    )
+    max_times_missed = session.exec(select(func.max(per_word.c.n))).one() or 0
+
     return SpellingBeeAddPreview(
         puzzle_date=payload.puzzle_date,
         existing_words=sorted(existing),
@@ -2716,6 +2739,8 @@ def preview_spelling_bee_misses(
         combined_letters=list(consistency.letters),
         center_candidates=list(consistency.center_candidates),
         groups=spelling_bee.split_by_puzzle(combined) if not consistency.ok else [],
+        missed_on_other_dates=missed_on_other_dates,
+        max_times_missed=max_times_missed,
     )
 
 

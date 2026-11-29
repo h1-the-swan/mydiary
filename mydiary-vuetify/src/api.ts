@@ -361,6 +361,8 @@ export interface SourceSyncReportRead {
   statuses: SourceStatusRead[];
 }
 
+export type SpellingBeeAddPreviewMissedOnOtherDates = {[key: string]: number};
+
 /**
  * What would happen if these words were added to this date.
  *
@@ -378,6 +380,8 @@ export interface SpellingBeeAddPreview {
   combined_letters: string[];
   center_candidates: string[];
   groups: string[][];
+  missed_on_other_dates: SpellingBeeAddPreviewMissedOnOtherDates;
+  max_times_missed: number;
 }
 
 export interface SpellingBeeDefinitionRead {
