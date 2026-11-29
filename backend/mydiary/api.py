@@ -160,6 +160,7 @@ class TargetTagRead(TagRead):
 
 
 class TagUpdate(SQLModel):
+    # the fields are edit_tag's keywords: update_tag passes them straight through
     name: Optional[str] = None
     namespace: Optional[str] = None
     slug: Optional[str] = None
