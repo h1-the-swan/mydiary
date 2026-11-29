@@ -250,7 +250,12 @@ sync logs and skips and a route returns as 409.
 ## Routes
 
 All in [api.py](../backend/mydiary/api.py); operation ids are the generated
-function names in `api.ts`.
+function names in `api.ts`. The routes only parse the request and map errors
+to status codes; the rules they apply are functions in
+[tags.py](../backend/mydiary/tags.py). Renaming and re-keying is `edit_tag`,
+which raises a `TagConflict` subclass for a 409 and `ValueError` for a 422.
+The index filters are `find_tags`, and the Pocket `tags=` filter is
+`targets_with_all_tags`, a SELECT of target ids that any target type can use.
 
 | Route | operation_id | Returns |
 |---|---|---|
@@ -296,7 +301,7 @@ theme defaults in `plugins/vuetify.ts`.
 | File | Covers |
 |---|---|
 | `tests/test_hashtags.py` | the grammar and normalisation, case by case, with no database |
-| `tests/test_tags.py` | the model constraints, get-or-create, the note/manual link precedence, `set_target_tags`, resolution (exact, none, ambiguous, unregistered), hydration that skips deleted rows |
+| `tests/test_tags.py` | the model constraints, get-or-create, the note/manual link precedence, `set_target_tags`, the index filters (`find_tags`), the all-keys filter (`targets_with_all_tags`), the rename and re-key rules with both refusals (`edit_tag`), resolution (exact, none, ambiguous, unregistered), hydration that skips deleted rows |
 | `tests/test_diary_note.py` | the mirror refresh and one-note and all-notes sync against `tests/in_memory_joplin.py::InMemoryJoplin`: words updated in place, missing sections, empty bodies, a re-created note, image links, the Words check, the fetch-only-what-changed rule, `force`, Joplin's own tags |
 | `tests/test_api.py::TestTags` | every route, including the 409s, the per-day sync through a fake client, the background all-notes case, and the mirror refresh on `GET /joplin/get_note` |
 | `tests/test_migration_tags.py` | the migration, run by the real alembic as a subprocess |
