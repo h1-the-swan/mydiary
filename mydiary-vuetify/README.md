@@ -39,17 +39,16 @@ npm run build
 pnpm build
 ```
 
+### Lints files
+
+```
+npm run lint
+```
+
 ### Lints and fixes files
 
 ```
-# yarn
-yarn lint
-
-# npm
-npm run lint
-
-# pnpm
-pnpm lint
+npm run lint:fix
 ```
 
 ### Customize configuration
