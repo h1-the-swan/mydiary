@@ -23,7 +23,7 @@ hashtag itself goes.
 
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import ColumnElement, Select, String, cast, false, func, or_
 from sqlmodel import Session, select
@@ -47,6 +47,28 @@ DAY = "day"
 
 class UnknownTargetType(ValueError):
     """The target_type is not a key in ENTITY_KINDS."""
+
+
+class TagConflict(Exception):
+    """A tag edit that the data refuses, as opposed to unusable input (a
+    ValueError). Not a ValueError, so a handler for bad input can't catch it."""
+
+
+class TagWrittenInNotes(TagConflict):
+    """The key is written as a hashtag in a note, so the next sync would read
+    the old hashtag and recreate the old tag."""
+
+
+class TagKeyTaken(TagConflict):
+    """Another tag already has the key."""
+
+
+class _Unset:
+    def __repr__(self) -> str:
+        return "UNSET"
+
+
+UNSET = _Unset()  # "not given", as distinct from None
 
 
 # --- the registry ----------------------------------------------------------
@@ -239,49 +261,28 @@ def delete_tag(session: Session, tag: Tag, commit: bool = True) -> None:
         session.commit()
 
 
-class TagConflict(Exception):
-    """A tag edit that the data refuses, as opposed to unusable input (a
-    ValueError). Not a ValueError, so a handler for bad input can't catch it."""
-
-
-class TagWrittenInNotes(TagConflict):
-    """The key is written as a hashtag in a note, so the next sync would read
-    the old hashtag and recreate the old tag."""
-
-
-class TagKeyTaken(TagConflict):
-    """Another tag already has the key."""
-
-
-class _Unset:
-    def __repr__(self) -> str:
-        return "UNSET"
-
-
-UNSET: Any = _Unset()  # "not given", as distinct from None
-
-
 def edit_tag(
     session: Session,
     tag: Tag,
     *,
-    name: Optional[str] = UNSET,
-    namespace: Optional[str] = UNSET,
-    slug: Optional[str] = UNSET,
+    name: Union[str, None, _Unset] = UNSET,
+    namespace: Union[str, None, _Unset] = UNSET,
+    slug: Union[str, None, _Unset] = UNSET,
     commit: bool = True,
 ) -> Tag:
     """Rename a tag, re-key it, or both.
 
-    Both halves of a new key are normalised; a namespace of None or "" clears
-    it, and a slug with nothing slug-shaped in it is a ValueError. A key change
-    is refused while any note still writes the tag (TagWrittenInNotes) or when
-    another tag has the new key (TagKeyTaken). A name that was still the
+    Leave a field out to keep it; None is a value, not "not given". Both halves
+    of a new key are normalised. Either half with nothing slug-shaped in it is
+    a ValueError (a slug of None too); a namespace of None or "" clears it
+    instead. A key change is refused while any note still writes the tag
+    (TagWrittenInNotes) or when another tag has the new key (TagKeyTaken). A name that was still the
     default (the slug) follows the new slug. A non-empty `name` is applied
     last, stripped; an empty one is ignored."""
     new_namespace, new_slug = tag.namespace, tag.slug
-    if namespace is not UNSET:
+    if not isinstance(namespace, _Unset):
         new_namespace = slugify_tag(namespace) if namespace else ""
-    if slug is not UNSET:
+    if not isinstance(slug, _Unset):
         new_slug = slugify_tag(slug or "")
     if (new_namespace, new_slug) != (tag.namespace, tag.slug):
         note_links = session.exec(
@@ -304,7 +305,7 @@ def edit_tag(
         if tag.name == tag.slug:
             tag.name = new_slug  # the label was the default; keep it so
         tag.namespace, tag.slug = new_namespace, new_slug
-    if name is not UNSET and name:
+    if not isinstance(name, _Unset) and name:
         tag.name = name.strip()
     session.add(tag)
     if commit:
