@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from sqlalchemy import func, or_
+from sqlalchemy import false, func, or_
 from sqlmodel import Session, select
 
 from .hashtags import parse_hashtags, parse_key, slugify_tag, tag_key
@@ -409,6 +409,31 @@ def tags_for_targets(
     for target_id, tag in rows:
         out[target_id].append(tag)
     return out
+
+
+def targets_with_all_tags(session: Session, target_type: str, keys: Iterable[str]):
+    """A SELECT of the ids of things of `target_type` carrying every one of
+    `keys`, whatever the links' sources, for use as `<id column>.in_(...)`.
+
+    Returned unexecuted, so a caller filters in the same query and a large
+    match never becomes a list of bound parameters. A key that cannot be
+    parsed, or names no tag, matches nothing. A repeated key counts once."""
+    kind_for(target_type)
+    tag_ids = set()
+    for key in keys:
+        try:
+            tag = tag_by_key(session, key)
+        except ValueError:
+            tag = None
+        if tag is None:
+            return select(TagLink.target_id).where(false())
+        tag_ids.add(tag.id)
+    return (
+        select(TagLink.target_id)
+        .where(TagLink.target_type == target_type, TagLink.tag_id.in_(tag_ids))
+        .group_by(TagLink.target_id)
+        .having(func.count(func.distinct(TagLink.tag_id)) == len(tag_ids))
+    )
 
 
 def _ensure_links(

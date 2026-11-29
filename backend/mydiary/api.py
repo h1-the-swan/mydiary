@@ -66,6 +66,7 @@ from .tags import (
     tag_targets,
     tags_for_target,
     tags_for_targets,
+    targets_with_all_tags,
 )
 from .models import (
     Recipe,
@@ -1071,20 +1072,11 @@ def read_pocket_articles(
     if status is not None:
         stmt = stmt.where(PocketArticle.status.in_([PocketStatusEnum(s) for s in status]))
     if tags:
-        for key in tags.split(","):
-            try:
-                tag = tag_by_key(session, key)
-            except ValueError:
-                tag = None
-            if tag is None:
-                return []  # nothing carries a tag that does not exist
-            stmt = stmt.where(
-                cast(PocketArticle.id, String).in_(
-                    select(TagLink.target_id).where(
-                        TagLink.tag_id == tag.id, TagLink.target_type == "article"
-                    )
-                )
+        stmt = stmt.where(
+            cast(PocketArticle.id, String).in_(
+                targets_with_all_tags(session, "article", tags.split(","))
             )
+        )
 
     if dateMin:
         stmt = stmt.where(PocketArticle.time_added >= dateMin)

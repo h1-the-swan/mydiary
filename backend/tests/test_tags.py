@@ -25,6 +25,7 @@ from mydiary.tags import (
     tag_link_counts,
     tag_targets,
     tags_for_target,
+    targets_with_all_tags,
     tags_for_targets,
 )
 
@@ -287,6 +288,51 @@ class TestFindTags:
             "saved-for-later",
             "book:lonely",
         ]
+
+
+class TestTargetsWithAllTags:
+    def _ids(self, session: Session, target_type: str, keys):
+        return sorted(session.exec(targets_with_all_tags(session, target_type, keys)).all())
+
+    def _seed(self, session: Session):
+        set_target_tags(session, "article", "1", ["news", "internet"])
+        set_target_tags(session, "article", "2", ["news"])
+        set_target_tags(session, "article", "3", ["internet"], source="pocket")
+        set_target_tags(session, "song", "1", ["news", "internet"])
+
+    def test_one_key(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["news"]) == ["1", "2"]
+
+    def test_every_key_must_be_present(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["news", "internet"]) == ["1"]
+
+    def test_keys_are_normalised_and_any_source_counts(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["Internet"]) == ["1", "3"]
+
+    def test_a_repeated_key_counts_once(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["news", "news"]) == ["1", "2"]
+
+    def test_a_key_with_no_tag_matches_nothing(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["news", "nothing"]) == []
+
+    def test_an_unparseable_key_matches_nothing(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["news", "!!!"]) == []
+        assert self._ids(db_session, "article", ["news", ""]) == []
+
+    def test_other_target_types_are_ignored(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "song", ["news", "internet"]) == ["1"]
+        assert self._ids(db_session, "dog", ["news"]) == []
+
+    def test_unknown_target_type(self, db_session: Session):
+        with pytest.raises(UnknownTargetType):
+            targets_with_all_tags(db_session, "unicorn", ["news"])
 
 
 class TestEditTag:
