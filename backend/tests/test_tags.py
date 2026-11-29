@@ -425,8 +425,13 @@ class TestEditTag:
         tag = get_or_create_tag(db_session, "genre", "rock")
         with pytest.raises(TagKeyTaken, match="hiking"):
             edit_tag(db_session, tag, namespace="", slug="hiking")
-        assert not isinstance(TagKeyTaken("x"), ValueError)
-        assert issubclass(TagKeyTaken, TagConflict)
+        assert tag.key == "genre:rock"
+
+    def test_a_conflict_is_not_a_value_error(self):
+        # keeps a 409 out of the route's 422 handler for bad input
+        for error in (TagKeyTaken, TagWrittenInNotes):
+            assert issubclass(error, TagConflict)
+            assert not issubclass(error, ValueError)
 
     def test_rekey_onto_its_own_key_is_fine(self, db_session: Session):
         tag = get_or_create_tag(db_session, "", "rock")
@@ -438,7 +443,6 @@ class TestEditTag:
         tag = tag_by_key(db_session, "hiking")
         with pytest.raises(TagWrittenInNotes, match="1 note"):
             edit_tag(db_session, tag, slug="walking")
-        assert issubclass(TagWrittenInNotes, TagConflict)
         # its label is still free to change
         edit_tag(db_session, tag, name="Hiking!")
         assert (tag.key, tag.name) == ("hiking", "Hiking!")
