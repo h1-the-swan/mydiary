@@ -10,7 +10,11 @@ from mydiary.models import Dog, JoplinNote, PerformSong, Tag, TagLink
 from mydiary.tags import (
     ENTITY_KINDS,
     UnknownTargetType,
+    TagConflict,
+    TagKeyTaken,
+    TagWrittenInNotes,
     delete_tag,
+    edit_tag,
     get_or_create_tag,
     namespaces,
     resolve_tag,
@@ -240,6 +244,88 @@ class TestLookups:
         delete_tag(db_session, tag_by_key(db_session, "a"))
         assert tag_by_key(db_session, "a") is None
         assert [t.key for t, _ in tags_for_target(db_session, "article", "1")] == ["b"]
+
+
+class TestEditTag:
+    def test_name_alone_changes_the_label_and_keeps_the_key(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock")
+        edit_tag(db_session, tag, name="  Rock music ")
+        assert (tag.key, tag.name) == ("rock", "Rock music")
+
+    def test_empty_name_is_ignored(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock", name="Rock")
+        edit_tag(db_session, tag, name="")
+        assert tag.name == "Rock"
+
+    def test_rekey_normalises_both_halves_and_keeps_links(self, db_session: Session):
+        set_target_tags(db_session, "song", "7", ["rock"])
+        tag = tag_by_key(db_session, "rock")
+        edit_tag(db_session, tag, namespace="Genre", slug="Rock N Roll")
+        assert tag.key == "genre:rock-n-roll"
+        assert tag_by_key(db_session, "rock") is None
+        assert [t.key for t, _ in tags_for_target(db_session, "song", "7")] == ["genre:rock-n-roll"]
+
+    def test_default_name_follows_the_slug(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock")
+        edit_tag(db_session, tag, slug="punk")
+        assert tag.name == "punk"
+
+    def test_a_chosen_name_stays_through_a_rekey(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock", name="Rock music")
+        edit_tag(db_session, tag, slug="punk")
+        assert tag.name == "Rock music"
+
+    def test_none_or_empty_namespace_clears_it(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "genre", "rock")
+        edit_tag(db_session, tag, namespace=None)
+        assert tag.key == "rock"
+        other = get_or_create_tag(db_session, "genre", "jazz")
+        edit_tag(db_session, other, namespace="")
+        assert other.key == "jazz"
+
+    def test_unset_fields_are_left_alone(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "genre", "rock", name="Rock")
+        edit_tag(db_session, tag)
+        assert (tag.key, tag.name) == ("genre:rock", "Rock")
+
+    def test_key_taken_by_another_tag_is_refused(self, db_session: Session):
+        get_or_create_tag(db_session, "", "hiking")
+        tag = get_or_create_tag(db_session, "genre", "rock")
+        with pytest.raises(TagKeyTaken, match="hiking"):
+            edit_tag(db_session, tag, namespace="", slug="hiking")
+        assert not isinstance(TagKeyTaken("x"), ValueError)
+        assert issubclass(TagKeyTaken, TagConflict)
+
+    def test_rekey_onto_its_own_key_is_fine(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock")
+        edit_tag(db_session, tag, slug="Rock", name="Rock!")
+        assert (tag.key, tag.name) == ("rock", "Rock!")
+
+    def test_a_tag_written_in_a_note_cannot_be_rekeyed(self, db_session: Session):
+        sync_note_tags(db_session, make_note("2026-09-13", "#hiking"))
+        tag = tag_by_key(db_session, "hiking")
+        with pytest.raises(TagWrittenInNotes, match="1 note"):
+            edit_tag(db_session, tag, slug="walking")
+        assert issubclass(TagWrittenInNotes, TagConflict)
+        # its label is still free to change
+        edit_tag(db_session, tag, name="Hiking!")
+        assert (tag.key, tag.name) == ("hiking", "Hiking!")
+
+    def test_a_manual_link_does_not_block_a_rekey(self, db_session: Session):
+        set_target_tags(db_session, "day", "2026-09-13", ["hiking"])
+        tag = tag_by_key(db_session, "hiking")
+        edit_tag(db_session, tag, slug="walking")
+        assert tag.key == "walking"
+
+    def test_nothing_slug_shaped_is_a_value_error(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock")
+        with pytest.raises(ValueError):
+            edit_tag(db_session, tag, slug="!!!")
+        with pytest.raises(ValueError):
+            edit_tag(db_session, tag, slug=None)
+        with pytest.raises(ValueError):
+            edit_tag(db_session, tag, namespace="!!!")
+        assert tag.key == "rock"
 
 
 class TestResolution:

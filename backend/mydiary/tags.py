@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from .hashtags import parse_hashtags, parse_key, slugify_tag
+from .hashtags import parse_hashtags, parse_key, slugify_tag, tag_key
 from .models import Dog, JoplinNote, PerformSong, PocketArticle, Recipe, Tag, TagLink
 
 import logging
@@ -237,6 +237,82 @@ def delete_tag(session: Session, tag: Tag, commit: bool = True) -> None:
     session.delete(tag)
     if commit:
         session.commit()
+
+
+class TagConflict(Exception):
+    """A tag edit that the data refuses, as opposed to unusable input (a
+    ValueError). Not a ValueError, so a handler for bad input can't catch it."""
+
+
+class TagWrittenInNotes(TagConflict):
+    """The key is written as a hashtag in a note, so the next sync would read
+    the old hashtag and recreate the old tag."""
+
+
+class TagKeyTaken(TagConflict):
+    """Another tag already has the key."""
+
+
+class _Unset:
+    def __repr__(self) -> str:
+        return "UNSET"
+
+
+UNSET: Any = _Unset()  # "not given", as distinct from None
+
+
+def edit_tag(
+    session: Session,
+    tag: Tag,
+    *,
+    name: Optional[str] = UNSET,
+    namespace: Optional[str] = UNSET,
+    slug: Optional[str] = UNSET,
+    commit: bool = True,
+) -> Tag:
+    """Rename a tag, re-key it, or both.
+
+    Both halves of a new key are normalised; a namespace of None or "" clears
+    it, and a slug with nothing slug-shaped in it is a ValueError. A key change
+    is refused while any note still writes the tag (TagWrittenInNotes) or when
+    another tag has the new key (TagKeyTaken). A name that was still the
+    default (the slug) follows the new slug. A non-empty `name` is applied
+    last, stripped; an empty one is ignored."""
+    new_namespace, new_slug = tag.namespace, tag.slug
+    if namespace is not UNSET:
+        new_namespace = slugify_tag(namespace) if namespace else ""
+    if slug is not UNSET:
+        new_slug = slugify_tag(slug or "")
+    if (new_namespace, new_slug) != (tag.namespace, tag.slug):
+        note_links = session.exec(
+            select(func.count()).where(
+                TagLink.tag_id == tag.id, TagLink.source == SOURCE_NOTE
+            )
+        ).one()
+        if note_links:
+            raise TagWrittenInNotes(
+                f"#{tag.key} is written in {note_links} note(s); change it there "
+                "and sync again, or edit the name instead"
+            )
+        clash = session.exec(
+            select(Tag).where(Tag.namespace == new_namespace, Tag.slug == new_slug)
+        ).one_or_none()
+        if clash is not None and clash.id != tag.id:
+            raise TagKeyTaken(
+                f"a tag with key {tag_key(new_namespace, new_slug)} already exists"
+            )
+        if tag.name == tag.slug:
+            tag.name = new_slug  # the label was the default; keep it so
+        tag.namespace, tag.slug = new_namespace, new_slug
+    if name is not UNSET and name:
+        tag.name = name.strip()
+    session.add(tag)
+    if commit:
+        session.commit()
+        session.refresh(tag)
+    else:
+        session.flush()
+    return tag
 
 
 def tag_link_counts(session: Session) -> Dict[int, int]:

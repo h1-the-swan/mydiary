@@ -49,12 +49,12 @@ from .diary_note import (
 )
 from .joplin_port import HttpJoplin, JoplinPort
 from .db import Session, engine, select, func, get_db_status
-from .hashtags import slugify_tag, tag_key
 from .tags import (
     ENTITY_KINDS,
-    SOURCE_NOTE,
+    TagConflict,
     UnknownTargetType,
     delete_tag,
+    edit_tag,
     kind_for,
     namespace_label,
     namespaces,
@@ -983,46 +983,12 @@ def update_tag(
     tag = session.get(Tag, tag_id)
     if not tag:
         raise HTTPException(status_code=404, detail="Tag not found")
-    data = tag_update.model_dump(exclude_unset=True)
-    namespace, slug = tag.namespace, tag.slug
     try:
-        if "namespace" in data:
-            namespace = slugify_tag(data["namespace"]) if data["namespace"] else ""
-        if "slug" in data:
-            slug = slugify_tag(data["slug"] or "")
+        edit_tag(session, tag, **tag_update.model_dump(exclude_unset=True))
+    except TagConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    if (namespace, slug) != (tag.namespace, tag.slug):
-        note_links = session.exec(
-            select(func.count()).where(
-                TagLink.tag_id == tag.id, TagLink.source == SOURCE_NOTE
-            )
-        ).one()
-        if note_links:
-            # the next sync would read the old hashtag and recreate it
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"#{tag.key} is written in {note_links} note(s); change it there "
-                    "and sync again, or edit the name instead"
-                ),
-            )
-        clash = session.exec(
-            select(Tag).where(Tag.namespace == namespace, Tag.slug == slug)
-        ).one_or_none()
-        if clash is not None and clash.id != tag.id:
-            raise HTTPException(
-                status_code=409,
-                detail=f"a tag with key {tag_key(namespace, slug)} already exists",
-            )
-        if tag.name == tag.slug:
-            tag.name = slug  # the label was the default; keep it so
-        tag.namespace, tag.slug = namespace, slug
-    if data.get("name"):
-        tag.name = data["name"].strip()
-    session.add(tag)
-    session.commit()
-    session.refresh(tag)
     return _tag_read(tag, tag_link_counts(session))
 
 
