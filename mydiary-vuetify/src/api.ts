@@ -10,8 +10,20 @@ import type {
   AxiosResponse
 } from 'axios';
 
-export interface BodyUploadImagesToNote {
-  files: (Blob | File)[];
+export type PhotoKind = typeof PhotoKind[keyof typeof PhotoKind];
+
+
+export const PhotoKind = {
+  iphone: 'iphone',
+  upload: 'upload',
+  library: 'library',
+} as const;
+
+export interface DayPhotoRead {
+  asset_id: string;
+  kind: PhotoKind;
+  capture_time?: string | null;
+  is_favorite: boolean;
 }
 
 export interface DogCreate {
@@ -162,15 +174,6 @@ export interface LrclibLyricsRead {
   duration?: number | null;
   plain_lyrics: string;
 }
-
-export type PhotoKind = typeof PhotoKind[keyof typeof PhotoKind];
-
-
-export const PhotoKind = {
-  iphone: 'iphone',
-  upload: 'upload',
-  library: 'library',
-} as const;
 
 export interface MyDiaryImageRead {
   hash?: string | null;
@@ -675,8 +678,8 @@ min_dt: string;
 max_dt: string;
 };
 
-export type NextcloudThumbnailImgParams = {
-url: string;
+export type DayPhotosParams = {
+tz?: string;
 };
 
 export type OwntracksLocationsForDayParams = {
@@ -727,10 +730,6 @@ days_back?: number;
 export type OwntracksMapToNoteParams = {
 tz?: string;
 force?: boolean;
-};
-
-export type UploadImagesToNoteParams = {
-dt: string;
 };
 
 export type IphoneCaptureTimesParams = {
@@ -1714,50 +1713,55 @@ export const getJoplinGetInfoAllDaysUrl = (params: JoplinGetInfoAllDaysParams,) 
 }
 
 /**
- * @summary Nextcloud Photos Thumbnails Url
+ * The Diary Day's iPhone Photos in Immich, oldest first.
+ * @summary Day Photos Route
  */
-export const nextcloudPhotosThumbnailUrls = (
-    dt: string, options?: AxiosRequestConfig
- ): Promise<AxiosResponse<string[]>> => {
+export const dayPhotos = (
+    dt: string,
+    params?: DayPhotosParams, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<DayPhotoRead[]>> => {
     return axios.get(
-      `/nextcloud/thumbnails/${dt}`,options
+      `/photos/day/${dt}`,{
+    ...options,
+        params: {...params, ...options?.params},}
     );
   }
-export const getNextcloudPhotosThumbnailUrlsUrl = (dt: string,) => {
+export const getDayPhotosUrl = (dt: string,
+    params?: DayPhotosParams,) => {
 
   return axios.create({
     baseURL: '',
     params: null,
   }).getUri({
-    url: `/nextcloud/thumbnails/${dt}`,
+    url: `/photos/day/${dt}`,
     baseURL: '',
-
+    params,
 
   });
 }
 
 /**
- * @summary Get Nextcloud Image
+ * Immich's `thumbnail` rendition, through mydiary's disk cache.
+ * @summary Photo Thumbnail
  */
-export const nextcloudThumbnailImg = (
-    params: NextcloudThumbnailImgParams, options?: AxiosRequestConfig
+export const photoThumbnail = (
+    assetId: string, options?: AxiosRequestConfig
  ): Promise<AxiosResponse<unknown | Blob>> => {
     return axios.get(
-      `/nextcloud/thumbnail_img`,{
+      `/photos/${assetId}/thumbnail`,{
         responseType: 'blob',
-    ...options,
-        params: {...params, ...options?.params},}
+    ...options,}
     );
   }
-export const getNextcloudThumbnailImgUrl = (params: NextcloudThumbnailImgParams,) => {
+export const getPhotoThumbnailUrl = (assetId: string,) => {
 
   return axios.create({
     baseURL: '',
     params: null,
   }).getUri({
-    url: `/nextcloud/thumbnail_img`,
+    url: `/photos/${assetId}/thumbnail`,
     baseURL: '',
-    params,
+
 
   });
 }
@@ -1939,39 +1943,6 @@ export const getOwntracksMapToNoteUrl = (dt: string,
 }
 
 /**
- * Store uploaded originals in Nextcloud (mydiary_uploads/{YYYY}/{MM}/), then
- * run them through the same shrink/database/Joplin pipeline as iPhone photos.
- * @summary Upload Images To Note
- */
-export const uploadImagesToNote = (
-    noteId: string,
-    bodyUploadImagesToNote: BodyUploadImagesToNote,
-    params: UploadImagesToNoteParams, options?: AxiosRequestConfig
- ): Promise<AxiosResponse<MyDiaryImageRead[]>> => {const formData = new FormData();
-bodyUploadImagesToNote.files.forEach(value => formData.append(`files`, value));
-
-    return axios.post(
-      `/images/upload/${noteId}`,
-      formData,{
-    ...options,
-        params: {...params, ...options?.params},}
-    );
-  }
-export const getUploadImagesToNoteUrl = (noteId: string,
-    params: UploadImagesToNoteParams,) => {
-
-  return axios.create({
-    baseURL: '',
-    params: null,
-  }).getUri({
-    url: `/images/upload/${noteId}`,
-    baseURL: '',
-    params,
-
-  });
-}
-
-/**
  * @summary Uploaded Images For Day
  */
 export const uploadedImagesForDay = (
@@ -2031,7 +2002,7 @@ export const getIphoneCaptureTimesUrl = (params?: IphoneCaptureTimesParams,) => 
 
 /**
  * Two-way sync: make the note's images section match `photos` (the full
- * desired list of nextcloud paths, in display order).
+ * desired list of Immich asset ids).
  * @summary Sync Note Images Route
  */
 export const syncNoteImages = (
@@ -3147,15 +3118,14 @@ export type JoplinUpdateNoteResult = AxiosResponse<unknown>
 export type JoplinGcalRefreshPreviewResult = AxiosResponse<GcalRefreshPreviewRead>
 export type JoplinGcalRefreshResult = AxiosResponse<GcalRefreshResult>
 export type JoplinGetInfoAllDaysResult = AxiosResponse<unknown[]>
-export type NextcloudPhotosThumbnailUrlsResult = AxiosResponse<string[]>
-export type NextcloudThumbnailImgResult = AxiosResponse<unknown | Blob>
+export type DayPhotosResult = AxiosResponse<DayPhotoRead[]>
+export type PhotoThumbnailResult = AxiosResponse<unknown | Blob>
 export type OwntracksLocationsForDayResult = AxiosResponse<unknown>
 export type OwntracksTrackForDayResult = AxiosResponse<unknown>
 export type OwntracksDayMapImageResult = AxiosResponse<unknown | Blob>
 export type OwntracksAreasForDayResult = AxiosResponse<unknown>
 export type OwntracksSyncLocationsResult = AxiosResponse<unknown>
 export type OwntracksMapToNoteResult = AxiosResponse<unknown>
-export type UploadImagesToNoteResult = AxiosResponse<MyDiaryImageRead[]>
 export type UploadedImagesForDayResult = AxiosResponse<MyDiaryImageRead[]>
 export type IphoneCaptureTimesResult = AxiosResponse<IPhoneCaptureRead[]>
 export type SyncNoteImagesResult = AxiosResponse<SyncNoteImages200>

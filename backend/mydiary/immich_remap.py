@@ -18,7 +18,11 @@ uploads in Immich, outside the album. Rows that already have an asset id are
 left alone, so the remap can be run again; Immich hands back the existing
 asset for bytes it already holds, so a rerun repeats such uploads harmlessly.
 
-`scripts/remap_photos_to_immich.py` runs it against the app's database.
+After a remap, `refresh_capture_times` sets each iPhone row's `created_at` to
+Immich's local Capture Time, which is what the note-writing pipeline places
+photos by.
+
+`scripts/remap_photos_to_immich.py` runs both against the app's database.
 """
 
 from dataclasses import dataclass, field
@@ -27,15 +31,13 @@ from urllib.parse import unquote
 
 from sqlmodel import Session, select
 
+from .immich_photos import ARCHIVE_CONTAINER_ROOT, UPLOADS_ALBUM
 from .immich_port import ImmichError, ImmichPort, PermissionDenied
 from .models import MyDiaryImage
 from .nextcloud_connector import UPLOADS_BASEDIR
 from .photo_source import PhotoKind
 
 ARCHIVE_BASEDIR = "H1phone_sync"
-# where Immich's phone-archive external library mounts ARCHIVE_BASEDIR
-ARCHIVE_CONTAINER_ROOT = "/mnt/nextcloud-photos"
-UPLOADS_ALBUM = "mydiary uploads"
 
 
 class UploadOriginals(Protocol):
@@ -158,6 +160,48 @@ def remap(
     return report
 
 
+@dataclass
+class CaptureTimeReport:
+    changed: int = 0
+    # iPhone rows whose asset Immich no longer has; their created_at is left
+    missing: List[Unmatched] = field(default_factory=list)
+
+
+def refresh_capture_times(session: Session, immich: ImmichPort, dry_run: bool) -> CaptureTimeReport:
+    """Set each iPhone row's `created_at` to its asset's Capture Time
+    (Immich's localDateTime), the time the note-writing pipeline places
+    photos by.
+
+    Rows written from Nextcloud hold the time in the archive filename, which
+    is the phone's home time even when the photo was taken elsewhere, and
+    some older rows hold it in UTC. Uploads have no Capture Time and are left
+    alone. Safe to re-run."""
+    report = CaptureTimeReport()
+    iphone_rows = session.exec(
+        select(MyDiaryImage)
+        .where(MyDiaryImage.kind == PhotoKind.IPHONE)
+        .where(MyDiaryImage.immich_asset_id != None)  # noqa: E711
+        .order_by(MyDiaryImage.id)
+    ).all()
+    if not iphone_rows:
+        return report
+    local_times = {a.id: a.local_capture_time for a in immich.list_assets()}
+    for row in iphone_rows:
+        if row.immich_asset_id not in local_times:
+            report.missing.append(Unmatched(row.id, row.nextcloud_path, "Immich no longer has its asset"))
+            continue
+        taken = local_times[row.immich_asset_id]
+        if taken is None or taken == row.created_at:
+            continue
+        report.changed += 1
+        if not dry_run:
+            row.created_at = taken
+            session.add(row)
+    if not dry_run:
+        session.commit()
+    return report
+
+
 def run(
     session: Session,
     immich: ImmichPort,
@@ -197,4 +241,17 @@ def run(
         print("Nothing was written (dry run).", file=out)
     else:
         print("Nothing to do: every row already has its asset id.", file=out)
+
+    # a dry run sees only rows remapped by an earlier run
+    try:
+        times = refresh_capture_times(session, immich, dry_run)
+    except ImmichError as e:
+        session.rollback()
+        print(f"Immich request failed while reading Capture Times: {e}", file=out)
+        return 2
+    verb = "to update" if dry_run else "updated"
+    print(f"  Capture Times {verb}: {times.changed}", file=out)
+    print(f"  iPhone rows whose asset is gone (left as they are): {len(times.missing)}", file=out)
+    for m in times.missing:
+        print(f"    row {m.row_id}: {m.nextcloud_path}", file=out)
     return 0

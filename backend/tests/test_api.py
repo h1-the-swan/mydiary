@@ -1087,45 +1087,143 @@ class TestImages:
         assert len(data) == 1
         assert data[0]["joplin_resource_id"] == "knownres"
 
-    def test_thumbnail_route_caches_and_304s(
-        self, client: TestClient, tmp_path, monkeypatch, rootdir
+    @pytest.fixture
+    def immich(self, client: TestClient):
+        from mydiary.api import get_immich
+        from tests.fake_immich import FakeImmich
+
+        immich = FakeImmich()
+        app.dependency_overrides[get_immich] = lambda: immich
+        return immich
+
+    @pytest.fixture
+    def joplin(self, client: TestClient):
+        from mydiary.api import get_joplin_port
+        from tests.in_memory_joplin import InMemoryJoplin
+
+        joplin = InMemoryJoplin()
+        app.dependency_overrides[get_joplin_port] = lambda: joplin
+        return joplin
+
+    def test_day_photos_are_the_iphone_photos_taken_in_the_day_s_timezone(
+        self, session: Session, client: TestClient, immich
     ):
-        from mydiary.nextcloud_connector import MyDiaryNextcloud
+        from datetime import timedelta, timezone
 
+        from mydiary.photo_source import PhotoKind
+
+        session.add(
+            TimeZoneChange(
+                changed_at=datetime(2000, 1, 1), tz_before="UTC", tz_after="America/New_York"
+            )
+        )
+
+        def taken(local, name="IMG_0001.HEIC", **kwargs):
+            # made-up dates; New York is UTC-5 in February
+            return immich.add(
+                local_capture_time=local,
+                captured_at=(local + timedelta(hours=5)).replace(tzinfo=timezone.utc),
+                original_filename=name,
+                **kwargs,
+            ).id
+
+        taken(datetime(2001, 2, 2, 23, 59, 50))
+        last = taken(datetime(2001, 2, 3, 23, 59, 59))
+        b = taken(datetime(2001, 2, 3, 12), name="IMG_0011.HEIC")
+        a = taken(datetime(2001, 2, 3, 12), name="IMG_0010.HEIC", is_favorite=True)
+        first = taken(datetime(2001, 2, 3, 0, 0, 30))
+        taken(datetime(2001, 2, 3, 9), exif_make="Canon", exif_model="EOS")
+        upload = taken(datetime(2001, 2, 3, 10))
+        session.add(
+            MyDiaryImage(
+                immich_asset_id=upload,
+                kind=PhotoKind.UPLOAD,
+                created_at=datetime(2001, 2, 5),
+                diary_date=date(2001, 2, 3),
+            )
+        )
+        session.commit()
+
+        r = client.get("/photos/day/2001-02-03")
+        assert r.status_code == 200
+        assert r.json() == [
+            {"asset_id": first, "kind": "iphone", "capture_time": "2001-02-03T00:00:30", "is_favorite": False},
+            {"asset_id": a, "kind": "iphone", "capture_time": "2001-02-03T12:00:00", "is_favorite": True},
+            {"asset_id": b, "kind": "iphone", "capture_time": "2001-02-03T12:00:00", "is_favorite": False},
+            {"asset_id": last, "kind": "iphone", "capture_time": "2001-02-03T23:59:59", "is_favorite": False},
+        ]
+
+    def test_photo_thumbnails_are_cached_and_304(
+        self, client: TestClient, immich, tmp_path, monkeypatch
+    ):
         monkeypatch.setenv("MYDIARY_CACHE_DIR", str(tmp_path))
-        image_bytes = (
-            Path(rootdir).joinpath("images/24-05-18 13-50-28 9143.jpg").read_bytes()
-        )
+        asset = immich.add()
         calls = []
-
-        async def fake_aget(self, path_to_file, w=512, h=512):
-            calls.append(path_to_file)
-            return image_bytes
-
-        monkeypatch.setattr(MyDiaryNextcloud, "aget_image_thumbnail", fake_aget)
-
-        url = "H1phone_sync/2024/05/24-05-18%2013-50-28%209143.jpg"
-        r1 = client.get("/nextcloud/thumbnail_img", params={"url": url})
-        assert r1.status_code == 200
-        assert r1.content == image_bytes
-        assert r1.headers["content-type"] == "image/jpeg"
-        assert "etag" in r1.headers
-        assert "immutable" in r1.headers["cache-control"]
-        assert len(calls) == 1
-
-        # second request is served from the disk cache (no upstream call)
-        r2 = client.get("/nextcloud/thumbnail_img", params={"url": url})
-        assert r2.status_code == 200
-        assert len(calls) == 1
-
-        # conditional request gets 304
-        r3 = client.get(
-            "/nextcloud/thumbnail_img",
-            params={"url": url},
-            headers={"If-None-Match": r1.headers["etag"]},
+        real_thumbnail = immich.thumbnail
+        immich.thumbnail = lambda asset_id, size="thumbnail": calls.append(size) or real_thumbnail(
+            asset_id, size
         )
+
+        r1 = client.get(f"/photos/{asset.id}/thumbnail")
+        assert r1.status_code == 200
+        assert r1.content == real_thumbnail(asset.id)
+        assert r1.headers["content-type"] == "image/webp"
+        assert "immutable" in r1.headers["cache-control"]
+        assert calls == ["thumbnail"]
+
+        # served from the disk cache
+        r2 = client.get(f"/photos/{asset.id}/thumbnail")
+        assert (r2.status_code, r2.content) == (200, r1.content)
+        assert r2.headers["etag"] == r1.headers["etag"]
+        assert calls == ["thumbnail"]
+
+        r3 = client.get(f"/photos/{asset.id}/thumbnail", headers={"If-None-Match": r1.headers["etag"]})
         assert r3.status_code == 304
-        assert len(calls) == 1
+        assert calls == ["thumbnail"]
+
+    def test_a_photo_without_a_thumbnail_is_404_and_not_cached(
+        self, client: TestClient, immich, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("MYDIARY_CACHE_DIR", str(tmp_path))
+        assert client.get("/photos/no-such-asset/thumbnail").status_code == 404
+        asset = immich.add()
+        immich.no_previews.add(asset.id)
+        assert client.get(f"/photos/{asset.id}/thumbnail").status_code == 404
+        immich.no_previews.clear()
+        assert client.get(f"/photos/{asset.id}/thumbnail").status_code == 200
+
+    def test_syncing_adds_and_removes_photos_by_asset_id(
+        self, session: Session, client: TestClient, immich, joplin
+    ):
+        one = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
+        two = immich.add(local_capture_time=datetime(2024, 5, 18, 8)).id
+        note_id = joplin.add_note("2024-05-18", "## Words\n\nhi\n\n## Images\n")
+
+        r = client.post(f"/images/sync_note/{note_id}", json=[one, two], params={"dt": "2024-05-18"})
+        assert r.status_code == 200
+        assert r.json()["added"] == [one, two]
+        # in the note by Capture Time
+        refs = [img["immich_asset_id"] for img in client.get(f"/joplin/get_note_images/{note_id}").json()]
+        assert refs == [two, one]
+        assert session.get(JoplinNote, note_id).has_images is True
+
+        r = client.post(f"/images/sync_note/{note_id}", json=[two])
+        assert r.json()["removed"] == [one]
+        (row,) = client.get(f"/joplin/get_note_images/{note_id}").json()
+        assert (row["immich_asset_id"], row["kind"]) == (two, "iphone")
+
+    def test_syncing_an_unknown_asset_or_into_a_non_diary_note_is_404(
+        self, client: TestClient, immich, joplin
+    ):
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+        assert client.post(f"/images/sync_note/{note_id}", json=["no-such-asset"]).status_code == 404
+        not_diary = joplin.create_note("Shopping list", "## Images\n", joplin.get_or_create_year_folder(2024))
+        asset = immich.add()
+        assert client.post(f"/images/sync_note/{not_diary}", json=[asset.id]).status_code == 404
+
+    def test_the_nextcloud_photo_routes_are_gone(self, client: TestClient):
+        paths = {route.path for route in app.routes}
+        assert not {"/nextcloud/thumbnails/{dt}", "/nextcloud/thumbnail_img", "/images/upload/{note_id}"} & paths
 
 
 class TestIPhoneCaptureTimes:
@@ -1411,84 +1509,6 @@ class TestTags:
             # the mirror was refreshed too
             assert session.get(JoplinNote, note_id).has_words is True
             assert client.post("/tags/sync", params={"dt": "2026-01-01"}).json()["notes_checked"] == 0
-        finally:
-            app.dependency_overrides.pop(get_joplin_port, None)
-
-    def test_sync_note_images(self, session: Session, client: TestClient, monkeypatch):
-        import mydiary.api as api_module
-        from mydiary.api import get_joplin_port
-        from tests.in_memory_joplin import InMemoryJoplin
-        from mydiary.nextcloud_connector import MyDiaryNextcloud
-        from tests.test_image_sync import IPHONE_PATH_1, small_jpeg
-
-        class FakeNextcloud(MyDiaryNextcloud):
-            def get_image(self, path_to_file):
-                return small_jpeg(path_to_file)
-
-        monkeypatch.setattr(api_module, "MyDiaryNextcloud", FakeNextcloud)
-        joplin = InMemoryJoplin()
-        note_id = joplin.add_note("2024-05-18", "## Words\n\nhi\n\n## Images\n")
-        folder_id = joplin.get_or_create_year_folder(2024)
-        not_diary = joplin.create_note("Shopping list", "## Images\n", folder_id)
-        app.dependency_overrides[get_joplin_port] = lambda: joplin
-        try:
-            r = client.post(f"/images/sync_note/{note_id}", json=[IPHONE_PATH_1])
-            assert r.status_code == 200
-            assert r.json()["added"] == [IPHONE_PATH_1]
-            assert session.get(JoplinNote, note_id).has_images is True
-            r = client.post(f"/images/sync_note/{not_diary}", json=[IPHONE_PATH_1])
-            assert r.status_code == 404
-        finally:
-            app.dependency_overrides.pop(get_joplin_port, None)
-
-    def test_upload_images_to_note(self, session: Session, client: TestClient, monkeypatch):
-        import mydiary.api as api_module
-        from mydiary.api import get_joplin_port
-        from tests.in_memory_joplin import InMemoryJoplin
-        from mydiary.nextcloud_connector import MyDiaryNextcloud
-        from tests.test_image_sync import small_jpeg
-
-        # a plain def, so waiting on the note lock runs in the threadpool, off the event loop
-        assert not inspect.iscoroutinefunction(api_module.upload_images_to_note)
-        taken = "mydiary_uploads/2024/05/beach%20day.jpg"
-        uploaded = {taken: b"an earlier upload"}
-
-        class UploadingNextcloud(MyDiaryNextcloud):
-            def mkdirs(self, path):
-                pass
-
-            def file_exists(self, path):
-                return path in uploaded
-
-            def upload_file(self, path, data):
-                uploaded[path] = data
-
-            def get_image(self, path_to_file):
-                return uploaded[path_to_file]
-
-        monkeypatch.setattr(api_module, "MyDiaryNextcloud", UploadingNextcloud)
-        joplin = InMemoryJoplin()
-        note_id = joplin.add_note("2024-05-18", "## Words\n\nhi\n\n## Images\n")
-        app.dependency_overrides[get_joplin_port] = lambda: joplin
-        jpeg = small_jpeg("upload")
-        try:
-            r = client.post(
-                f"/images/upload/{note_id}",
-                params={"dt": "2024-05-18"},
-                files=[("files", ("beach day.jpg", jpeg, "image/jpeg"))],
-            )
-            assert r.status_code == 200
-            path = "mydiary_uploads/2024/05/beach%20day-1.jpg"
-            assert uploaded == {taken: b"an earlier upload", path: jpeg}
-            assert [img["nextcloud_path"] for img in r.json()] == [path]
-            assert session.get(JoplinNote, note_id).has_images is True
-            not_diary = joplin.create_note("Shopping list", "## Images\n", joplin.get_or_create_year_folder(2024))
-            r = client.post(
-                f"/images/upload/{not_diary}",
-                params={"dt": "2024-05-18"},
-                files=[("files", ("x.jpg", jpeg, "image/jpeg"))],
-            )
-            assert r.status_code == 404
         finally:
             app.dependency_overrides.pop(get_joplin_port, None)
 

@@ -2,7 +2,7 @@
     <v-row dense>
         <v-col
             v-for="item in items"
-            :key="item.path"
+            :key="item.id"
             class="d-flex child-flex"
             cols="4"
             sm="3"

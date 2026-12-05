@@ -5,6 +5,7 @@ It serves generated images under made-up ids and names, never real photos.
 Like `InMemoryJoplin`, it shares no code with `HttpImmich`, so a method
 missing here fails with AttributeError instead of falling through to HTTP."""
 
+import hashlib
 import io
 import uuid
 from datetime import datetime, timezone
@@ -96,9 +97,12 @@ class FakeImmich:
         self._require(asset_id)
         if asset_id in self.no_previews:
             raise MediaNotReady(asset_id)
+        # a colour of its own, so different assets never share bytes (and with
+        # them a Joplin resource id)
+        colour = tuple(hashlib.md5(asset_id.encode()).digest()[:3])
         if size == "preview":
-            return generated_image("JPEG", size=(144, 108))
-        return generated_image("WEBP", size=(25, 19))
+            return generated_image("JPEG", size=(144, 108), colour=colour)
+        return generated_image("WEBP", size=(25, 19), colour=colour)
 
     def preview(self, asset_id: str) -> bytes:
         return self.thumbnail(asset_id, size="preview")

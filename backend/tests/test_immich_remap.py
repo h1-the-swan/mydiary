@@ -2,6 +2,7 @@
 """The id remap: giving each existing image row its Immich asset id and kind."""
 
 import io
+from dataclasses import replace
 from datetime import datetime
 from typing import Dict
 from urllib.parse import unquote
@@ -9,7 +10,7 @@ from urllib.parse import unquote
 import pytest
 from sqlmodel import Session, select
 
-from mydiary.immich_remap import UPLOADS_ALBUM, remap, run
+from mydiary.immich_remap import UPLOADS_ALBUM, refresh_capture_times, remap, run
 from mydiary.models import MyDiaryImage
 from mydiary.photo_source import PhotoKind
 
@@ -212,3 +213,56 @@ class TestRealRun:
         assert run(session, immich, originals, dry_run=False, out=out) != 0
         assert "permission" in out.getvalue().lower()
         assert set(rows(session).values()) == {(None, None)}
+
+
+class TestCaptureTimes:
+    """The archive filename's time, which old rows hold, is the phone's home
+    time; Immich's localDateTime is where the photo was taken."""
+
+    @pytest.fixture
+    def remapped(self, session, immich, originals):
+        assert remap(session, immich, originals, dry_run=False).written
+        # taken abroad, six hours ahead of the filename's time
+        for n, path in enumerate(IPHONE_PATHS):
+            asset_id = asset_id_at(immich, path)
+            immich.assets[asset_id] = replace(
+                immich.assets[asset_id], local_capture_time=datetime(2001, 2, 3, 10 + n, 5, 6)
+            )
+        return session
+
+    def capture_times(self, session) -> Dict[str, datetime]:
+        session.expire_all()
+        return {r.nextcloud_path: r.created_at for r in session.exec(select(MyDiaryImage)).all()}
+
+    def test_iphone_rows_take_immich_s_local_capture_time(self, remapped, immich):
+        report = refresh_capture_times(remapped, immich, dry_run=False)
+
+        assert report.changed == len(IPHONE_PATHS) and report.missing == []
+        times = self.capture_times(remapped)
+        assert [times[p] for p in IPHONE_PATHS] == [
+            datetime(2001, 2, 3, 10, 5, 6),
+            datetime(2001, 2, 3, 11, 5, 6),
+            datetime(2001, 2, 3, 12, 5, 6),
+        ]
+        # an Upload has no Capture Time; its row keeps when it was stored
+        assert {times[p] for p in UPLOAD_PATHS} == {datetime(2001, 2, 3, 4, 5, 6)}
+        assert refresh_capture_times(remapped, immich, dry_run=False).changed == 0
+
+    def test_a_dry_run_counts_and_writes_nothing(self, remapped, immich):
+        assert refresh_capture_times(remapped, immich, dry_run=True).changed == len(IPHONE_PATHS)
+        assert set(self.capture_times(remapped).values()) == {datetime(2001, 2, 3, 4, 5, 6)}
+
+    def test_a_row_whose_asset_is_gone_is_reported_and_left_alone(self, remapped, immich):
+        del immich.assets[asset_id_at(immich, IPHONE_PATHS[0])]
+
+        report = refresh_capture_times(remapped, immich, dry_run=False)
+
+        assert report.changed == len(IPHONE_PATHS) - 1
+        assert [m.nextcloud_path for m in report.missing] == [IPHONE_PATHS[0]]
+        assert self.capture_times(remapped)[IPHONE_PATHS[0]] == datetime(2001, 2, 3, 4, 5, 6)
+
+    def test_run_refreshes_them_after_the_remap(self, remapped, immich, originals):
+        out = io.StringIO()
+        assert run(remapped, immich, originals, dry_run=False, out=out) == 0
+        assert "Capture Times updated: 3" in out.getvalue()
+        assert self.capture_times(remapped)[IPHONE_PATHS[0]] == datetime(2001, 2, 3, 10, 5, 6)

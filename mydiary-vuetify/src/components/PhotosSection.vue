@@ -20,11 +20,8 @@
             </v-window-item>
             <v-window-item value="uploads">
                 <uploads-photo-tab
-                    :dt="dt"
-                    :joplin-note-id="joplinNoteId"
                     :items="uploads.items.value"
                     @toggle="(item) => (item.selected = !item.selected)"
-                    @uploaded="onUploaded"
                 />
             </v-window-item>
         </v-window>
@@ -54,9 +51,9 @@ import { computed, ref, watch, watchEffect } from 'vue'
 import Axios from 'axios'
 Axios.defaults.baseURL = '/api'
 import {
+    dayPhotos,
     joplinNoteImages,
     MyDiaryImageRead,
-    nextcloudPhotosThumbnailUrls,
     syncNoteImages,
     uploadedImagesForDay,
 } from '@/api'
@@ -93,15 +90,15 @@ const photoCountLabel = computed<string>(() => {
     const total = iphone.items.value.length + uploads.items.value.length
     if (!total) return ''
     const selected =
-        iphone.selectedPaths.value.length + uploads.selectedPaths.value.length
+        iphone.selectedIds.value.length + uploads.selectedIds.value.length
     return selected ? `${total} · ${selected} selected` : `${total}`
 })
 
 async function fetchIphonePhotos() {
-    const paths = (await nextcloudPhotosThumbnailUrls(props.dt)).data
-    iphone.items.value = paths.map((path) => ({
-        path,
-        src: thumbnailSrc(path),
+    const photos = (await dayPhotos(props.dt)).data
+    iphone.items.value = photos.map((photo) => ({
+        id: photo.asset_id,
+        src: thumbnailSrc(photo.asset_id),
         selected: false,
         existing: false,
         isUpload: false,
@@ -110,10 +107,10 @@ async function fetchIphonePhotos() {
 async function fetchUploads() {
     const rows = (await uploadedImagesForDay(props.dt)).data
     uploads.items.value = rows
-        .filter((row) => !!row.nextcloud_path)
+        .filter((row) => !!row.immich_asset_id)
         .map((row) => ({
-            path: row.nextcloud_path as string,
-            src: thumbnailSrc(row.nextcloud_path as string),
+            id: row.immich_asset_id as string,
+            src: thumbnailSrc(row.immich_asset_id as string),
             selected: false,
             existing: false,
             isUpload: true,
@@ -131,11 +128,11 @@ watch(() => props.joplinNoteId, fetchNoteImages, { immediate: true })
 
 // mark grid items already present in the note (full opacity, pre-selected)
 watchEffect(() => {
-    const existingPaths = noteImages.value
-        .map((img) => img.nextcloud_path)
-        .filter((path): path is string => !!path)
-    iphone.applyExisting(existingPaths)
-    uploads.applyExisting(existingPaths)
+    const existingIds = noteImages.value
+        .map((img) => img.immich_asset_id)
+        .filter((id): id is string => !!id)
+    iphone.applyExisting(existingIds)
+    uploads.applyExisting(existingIds)
 })
 
 async function onSync() {
@@ -143,18 +140,16 @@ async function onSync() {
     // full desired set: both tabs' selections, plus any note images that
     // belong to neither tab's universe (defensive: e.g. an upload row from
     // another day), which should be preserved
-    const gridPaths = new Set(
-        [...iphone.items.value, ...uploads.items.value].map(
-            (item) => item.path
-        )
+    const gridIds = new Set(
+        [...iphone.items.value, ...uploads.items.value].map((item) => item.id)
     )
-    const outOfGridPaths = noteImages.value
-        .map((img) => img.nextcloud_path)
-        .filter((path): path is string => !!path && !gridPaths.has(path))
+    const outOfGridIds = noteImages.value
+        .map((img) => img.immich_asset_id)
+        .filter((id): id is string => !!id && !gridIds.has(id))
     const desired = [
-        ...iphone.selectedPaths.value,
-        ...uploads.selectedPaths.value,
-        ...outOfGridPaths,
+        ...iphone.selectedIds.value,
+        ...uploads.selectedIds.value,
+        ...outOfGridIds,
     ]
     syncing.value = true
     syncError.value = ''
@@ -169,10 +164,5 @@ async function onSync() {
     } finally {
         syncing.value = false
     }
-}
-async function onUploaded() {
-    await fetchUploads()
-    await fetchNoteImages()
-    app.calendarShouldUpdate = true
 }
 </script>
