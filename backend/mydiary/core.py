@@ -96,6 +96,27 @@ def get_last_timezone(dt_str: str, session: Session) -> str:
     else:
         return z.tz_after
 
+def diary_day_start(dt: str, tz: str, session: Session) -> pendulum.DateTime:
+    """Resolve a day string to a timezone-aware start-of-day.
+
+    Callers default to "infer" (the diary's timezone that day) rather than
+    "local": the container runs on UTC, and the day boundary decides what goes
+    on a map or into a note's Spotify and calendar sections.
+    """
+    if tz == "infer":
+        try:
+            tz = get_last_timezone(dt, session=session)
+        except (AttributeError, TypeError):
+            # no TimeZoneChange rows recorded yet
+            logger.warning("could not infer timezone; falling back to local")
+            tz = "local"
+    if dt == "today":
+        return pendulum.today(tz=tz)
+    if dt == "yesterday":
+        return pendulum.yesterday(tz=tz)
+    return pendulum.parse(dt, tz=tz)
+
+
 def get_hash_from_txt(txt: str) -> str:
     hash = hashlib.md5()
     hash.update(txt.encode("utf-8"))

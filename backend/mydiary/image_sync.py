@@ -65,22 +65,36 @@ class ShrunkPhoto:
     def image_row(
         self,
         resource_id: str,
+        asset_id: str,
+        kind: PhotoKind,
         name: Optional[str] = None,
-        nextcloud_path: Optional[str] = None,
         created_at: Optional[datetime] = None,
     ) -> MyDiaryImage:
+        """`created_at` is the Capture Time, naive and local; without one (an
+        Upload) the row is stamped with the current time in UTC."""
         if created_at is None:
-            created_at = pendulum.now(tz="UTC")
+            created_at = pendulum.now(tz="UTC").naive()
         return MyDiaryImage(
             hash=self.hash,
             name=name,
-            filepath=None,
-            nextcloud_path=nextcloud_path,
-            description=None,
+            immich_asset_id=asset_id,
+            kind=kind,
             thumbnail_size=len(self.data),
             joplin_resource_id=resource_id,
-            created_at=pendulum.instance(created_at).in_timezone("UTC"),
+            created_at=created_at,
         )
+
+
+def _is_upload(img: MyDiaryImage) -> bool:
+    return img.kind is PhotoKind.UPLOAD
+
+
+def _capture_time(img: Optional[MyDiaryImage]) -> Optional[datetime]:
+    """A note photo's Capture Time, from its row. Unknown refs and Uploads
+    have none."""
+    if img is None or _is_upload(img):
+        return None
+    return img.created_at
 
 
 def shrink_photo(
@@ -109,16 +123,19 @@ def sync_note_images(
 ) -> dict:
     """Make the note's images section show exactly the photos in desired_ids.
 
-    `photo_source` tells what each id is (see photo_source.py). Rows record the
-    id in `nextcloud_path`.
+    Photo ids are Immich asset ids, recorded in `immich_asset_id`.
+    `photo_source` tells what each photo being added is (see photo_source.py);
+    photos already in the note are judged from their rows alone, so one whose
+    asset has gone from Immich can still be kept or removed.
 
     - Photos in desired_ids but not in the note are fetched, shrunk, uploaded to
-      Joplin, and recorded in the database. New iPhone photos are placed among the
-      section's photos by capture time, and new uploads go at the end (see
-      `place_by_capture_time`). Photos already in the note keep their order.
+      Joplin, and recorded in the database with their kind and Capture Time.
+      New iPhone photos are placed among the section's photos by Capture Time,
+      and new uploads go at the end (see `place_by_capture_time`). Photos
+      already in the note keep their order.
     - Images in the note but not in desired_ids are removed from the section.
       Their Joplin resources are kept (see ADR 0003), so adding one back reuses
-      the resource. iPhone-sync rows are deleted from the database;
+      the resource. iPhone and Library rows are deleted from the database;
       upload rows are kept (with joplin_resource_id nulled) so they remain available
       for re-selection via their diary_date.
     - Resource ids in the note with no MyDiaryImage row (e.g. from the removed Google
@@ -142,23 +159,23 @@ def sync_note_images(
                     MyDiaryImage.joplin_resource_id == resource_id
                 )
             ).first()
-        known_path_to_id = {
-            img.nextcloud_path: rid
+        known_asset_to_id = {
+            img.immich_asset_id: rid
             for rid, img in id_to_image.items()
-            if img is not None and img.nextcloud_path
+            if img is not None and img.immich_asset_id
         }
 
         if keep_existing:
-            desired_ids = list(known_path_to_id) + list(desired_ids)
+            desired_ids = list(known_asset_to_id) + list(desired_ids)
         # dedupe desired ids, preserving order
         desired = list(dict.fromkeys(desired_ids))
-        to_add = [p for p in desired if p not in known_path_to_id]
+        to_add = [a for a in desired if a not in known_asset_to_id]
         to_remove = {
             rid: img
             for rid, img in id_to_image.items()
             if img is not None
             and not keep_existing
-            and (not img.nextcloud_path or img.nextcloud_path not in desired)
+            and (not img.immich_asset_id or img.immich_asset_id not in desired)
         }
         if not to_add and not to_remove:
             return {
@@ -176,20 +193,26 @@ def sync_note_images(
             resource_id = edit.add_resource(photo.data, title=resolved.name)
             new_image = photo.image_row(
                 resource_id,
+                asset_id=resolved.id,
+                kind=resolved.kind,
                 name=resolved.name,
-                nextcloud_path=resolved.id,
                 created_at=resolved.capture_time,
             )
-            # reuse an existing row for this path if one exists (e.g. a previously
-            # removed upload being re-selected) instead of inserting a duplicate
+            # reuse an existing row for this asset if one exists (e.g. a
+            # previously removed upload being re-selected, or a photo another
+            # day shows) instead of inserting a duplicate
             existing_row = session.exec(
-                select(MyDiaryImage).where(MyDiaryImage.nextcloud_path == resolved.id)
+                select(MyDiaryImage).where(MyDiaryImage.immich_asset_id == resolved.id)
             ).first()
             if existing_row is not None:
                 existing_row.hash = new_image.hash
                 existing_row.thumbnail_size = new_image.thumbnail_size
                 existing_row.joplin_resource_id = new_image.joplin_resource_id
                 existing_row.orig_image_hash = None
+                existing_row.kind = resolved.kind
+                # an Upload keeps the time it was stored
+                if resolved.capture_time is not None:
+                    existing_row.created_at = resolved.capture_time
                 new_image = existing_row
             if diary_date is not None and resolved.kind is PhotoKind.UPLOAD:
                 new_image.diary_date = diary_date
@@ -201,12 +224,7 @@ def sync_note_images(
         # rebuild the section: kept refs in their original order (unknown ids
         # stay in place), with new photos placed among them by capture time
         kept = [
-            (
-                rid,
-                None
-                if id_to_image[rid] is None or not id_to_image[rid].nextcloud_path
-                else photo_source.resolve(id_to_image[rid].nextcloud_path).capture_time,
-            )
+            (rid, _capture_time(id_to_image[rid]))
             for rid in current_ids
             if id_to_image[rid] is None or rid not in to_remove
         ]
@@ -225,10 +243,7 @@ def sync_note_images(
         # the removed photos' Joplin resources stay (ADR 0003); only the rows
         # change
         for rid, img in to_remove.items():
-            if (
-                img.nextcloud_path
-                and photo_source.resolve(img.nextcloud_path).kind is PhotoKind.UPLOAD
-            ):
+            if _is_upload(img):
                 img.joplin_resource_id = None
                 session.add(img)
                 continue
@@ -244,7 +259,7 @@ def sync_note_images(
 
     return {
         "note_id": note_id,
-        "added": [img.nextcloud_path for img in added_images],
-        "removed": [img.nextcloud_path for img in to_remove.values()],
+        "added": [img.immich_asset_id for img in added_images],
+        "removed": [img.immich_asset_id for img in to_remove.values()],
         "resource_ids": final_refs,
     }

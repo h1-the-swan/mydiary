@@ -1,21 +1,20 @@
 # -*- coding: utf-8 -*-
 
-DESCRIPTION = """Disk cache for Nextcloud photo thumbnails.
+DESCRIPTION = """Disk cache for Immich photo thumbnails.
 
-Photo filenames embed their capture timestamp, so a given (path, size) is
-immutable: there is no invalidation. Delete the cache directory to reset."""
+An Immich asset's id never changes and neither do its bytes, so a given
+(asset id, size) is immutable: there is no invalidation. Delete the cache
+directory to reset."""
 
 import hashlib
 import os
 from pathlib import Path
 from typing import Optional
 
-from requests.utils import unquote
-
 from .db import rootdir
 
 
-def get_cache_dir(subdir: str = "nextcloud_thumbnails") -> Path:
+def get_cache_dir(subdir: str = "immich_thumbnails") -> Path:
     cache_dir = (
         Path(os.getenv("MYDIARY_CACHE_DIR") or os.path.join(rootdir, ".cache")) / subdir
     )
@@ -23,8 +22,8 @@ def get_cache_dir(subdir: str = "nextcloud_thumbnails") -> Path:
     return cache_dir
 
 
-def cache_key(nextcloud_path: str, w: int = 512, h: int = 512) -> str:
-    return hashlib.sha256(f"{unquote(nextcloud_path)}|{w}x{h}".encode()).hexdigest()
+def cache_key(asset_id: str, size: str) -> str:
+    return hashlib.sha256(f"{asset_id}|{size}".encode()).hexdigest()
 
 
 def get_cached(key: str) -> Optional[bytes]:
@@ -44,4 +43,6 @@ def store(key: str, data: bytes) -> None:
 def sniff_media_type(data: bytes) -> str:
     if data[:3] == b"\xff\xd8\xff":
         return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
     return "image/png"

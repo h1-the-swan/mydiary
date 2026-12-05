@@ -66,8 +66,11 @@ capture times, so none of it is committed. Tickets and notes get counts only.
 3. A Live Photo with Live switched off may arrive without its motion part. That
    isn't a failure: mydiary uses only stills, and the comparison only looks at
    stills.
-4. Once a full week comes back with nothing missing, switch off Nextcloud
-   auto-upload on the phone and note the date.
+4. Once a full week comes back with nothing missing, and the deployed build
+   reads the day page's iPhone photos from Immich, switch off Nextcloud
+   auto-upload on the phone and note the date. Before that deploy, the running
+   app lists each day's iPhone photos from Nextcloud's upload folder, so
+   switching it off early leaves new days without them.
 
 ## Before the move
 

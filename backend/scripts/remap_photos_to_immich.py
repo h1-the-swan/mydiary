@@ -3,7 +3,8 @@
 DESCRIPTION = """Give every image row its Immich asset id and kind (see mydiary/immich_remap.py).
 
 Matches iPhone Photos to the phone-archive library by path, and uploads the
-Upload originals from Nextcloud into Immich's "mydiary uploads" album. Safe to
+Upload originals from Nextcloud into Immich's "mydiary uploads" album, then
+sets each iPhone row's created_at to Immich's local Capture Time. Safe to
 re-run: rows that already have an asset id are skipped. With --dry-run it only
 reports; either way it writes nothing if any row is unmatched, and exits
 non-zero. A real run first backs the database up into db_backup/.
