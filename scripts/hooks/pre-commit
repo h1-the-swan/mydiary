@@ -6,20 +6,15 @@ docs/privacy-location-data.md. Bypass a false positive with
 `git commit --no-verify`, or mark a deliberately synthetic line with
 `privacy: synthetic`.
 
-Two checks run over the lines the staged diff adds:
-
-- Coordinates: a lat, lon pair with four or more decimal places, unless it
-  lies near one of the anonymised anchors in `ANCHORS` or its line carries
-  the pragma.
-- Places: one extended regex per line in `.scratch/privacy-places.txt` in the
-  primary checkout (untracked, since the list itself would be an itinerary),
-  matched case-insensitively. Skipped when the file is absent.
+It checks the lines the staged diff adds for a lat, lon pair with four or more
+decimal places, unless the pair lies near one of the anonymised anchors in
+`ANCHORS` or its line carries the pragma. Place names in prose are left to a
+read of the diff; the doc above says why.
 """
 
 import re
 import subprocess
 import sys
-from pathlib import Path
 
 COORD = re.compile(r"\b(\d{1,2}\.\d{4,}), ?(-?\d{1,3}\.\d{4,})")
 PRAGMA = "privacy: synthetic"
@@ -52,30 +47,13 @@ def near_anchor(lat: float, lon: float) -> bool:
     )
 
 
-def place_patterns():
-    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
-    places = common.parent / ".scratch" / "privacy-places.txt"
-    if not places.is_file():
-        return []
-    patterns = []
-    for raw in places.read_text().splitlines():
-        raw = raw.strip()
-        if raw and not raw.startswith("#"):
-            patterns.append(re.compile(raw, re.IGNORECASE))
-    return patterns
-
-
 def main() -> int:
-    places = place_patterns()
     problems = []
     for path, line in added_lines():
         if PRAGMA not in line:
             for m in COORD.finditer(line):
                 if not near_anchor(float(m.group(1)), float(m.group(2))):
                     problems.append(f"  {path}: coordinate {m.group(0)}")
-        for pattern in places:
-            if pattern.search(line):
-                problems.append(f"  {path}: place pattern {pattern.pattern!r}")
     if not problems:
         return 0
     print("pre-commit: staged lines look like real location data:", file=sys.stderr)

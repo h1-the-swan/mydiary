@@ -40,19 +40,18 @@ centre. `MapSection.vue` opens on a world view and refits to the day's track.
 
 `scripts/hooks/pre-commit` sweeps the lines each commit adds and refuses the
 commit when it finds location data. Install it once per clone with
-`scripts/install-hooks.sh`; every worktree shares it. It checks for two things:
+`scripts/install-hooks.sh`; every worktree shares it.
 
-- **Coordinates**: a lat, lon pair with four or more decimal places, which is
-  precise enough to be a real place. Pairs near the `HOME` and `FAR` anchors
-  above pass, since cases built as offsets from them are anonymized by
-  construction. So does any line carrying the comment `privacy: synthetic`,
-  for a made-up coordinate elsewhere.
-- **Places you actually go**, listed one regex per line (matched
-  case-insensitively, `#` for comments) in `.scratch/privacy-places.txt` in
-  the primary checkout. The file is untracked because the list would itself be
-  an itinerary. Without it, this check is skipped.
+It looks for coordinates: a lat, lon pair with four or more decimal places,
+which is precise enough to be a real place. Pairs near the `HOME` and `FAR`
+anchors above pass, since cases built as offsets from them are anonymized by
+construction. So does any line carrying the comment `privacy: synthetic`, for
+a made-up coordinate elsewhere. `git commit --no-verify` skips the hook for a
+false positive the pragma can't cover.
 
-`git commit --no-verify` skips the hook for a false positive the pragma can't
-cover. The hook only sees what it can match, so a date paired with a place in
-prose still needs a read of the diff. The `public-readme-audit` skill covers
-the rest: secrets, credentials, PII, internal hostnames.
+The hook doesn't look for place names. A list of them would have to stay
+untracked, since it is itself an itinerary, and kept up to date by hand. It
+would also miss commit messages and PR text, and short names match ordinary
+words. So a place or a date paired with a place in prose needs a read of the
+diff, and of the commit message. The `public-readme-audit` skill covers the
+rest: secrets, credentials, PII, internal hostnames.

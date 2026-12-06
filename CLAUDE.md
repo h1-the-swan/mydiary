@@ -30,7 +30,7 @@ Four gotchas worth keeping in view every time they apply:
 
 ## This is a personal diary in a public repo
 
-The code is public; the diary is not. **Never commit real location data or other personal details** — a coordinate is a home address, and a date plus a city pair is an itinerary. A pre-commit hook refuses staged coordinates and listed places (install it with `scripts/install-hooks.sh`); read the diff for the rest before committing. Full rules, the anonymized test constants, and how the hook decides: [docs/privacy-location-data.md](docs/privacy-location-data.md).
+The code is public; the diary is not. **Never commit real location data or other personal details** — a coordinate is a home address, and a date plus a city pair is an itinerary. A pre-commit hook refuses staged coordinates (install it with `scripts/install-hooks.sh`); it doesn't catch place names, so read the diff and the commit message for those and the rest before committing. Full rules, the anonymized test constants, and how the hook decides: [docs/privacy-location-data.md](docs/privacy-location-data.md).
 
 ## Remote access (Tailscale)
 
