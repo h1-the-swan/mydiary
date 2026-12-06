@@ -1713,7 +1713,8 @@ export const getJoplinGetInfoAllDaysUrl = (params: JoplinGetInfoAllDaysParams,) 
 }
 
 /**
- * The Diary Day's iPhone Photos in Immich, oldest first.
+ * The Diary Day's iPhone and Library Photos in Immich, each photo once
+ * (see `immich_photos.day_photos`), oldest first.
  * @summary Day Photos Route
  */
 export const dayPhotos = (

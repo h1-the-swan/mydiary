@@ -1623,19 +1623,26 @@ def day_photos_route(
     session: Session = Depends(get_session),
     immich: ImmichPort = Depends(get_immich),
 ):
-    """The Diary Day's iPhone Photos in Immich, oldest first."""
+    """The Diary Day's iPhone and Library Photos in Immich, each photo once
+    (see `immich_photos.day_photos`), oldest first."""
     from .immich_photos import capture_window, day_photos, known_upload_ids
 
     with _immich_errors():
-        assets = day_photos(immich, capture_window(dt, session, tz), known_upload_ids(session))
+        photos = day_photos(
+            immich,
+            capture_window(dt, session, tz),
+            known_upload_ids(session),
+            session,
+            owner_id=immich.owner_id(),
+        )
     return [
         DayPhotoRead(
-            asset_id=a.id,
-            kind=PhotoKind.IPHONE,
-            capture_time=a.local_capture_time,
-            is_favorite=a.is_favorite,
+            asset_id=p.asset.id,
+            kind=p.kind,
+            capture_time=p.asset.local_capture_time,
+            is_favorite=p.asset.is_favorite,
         )
-        for a in assets
+        for p in photos
     ]
 
 
@@ -1977,7 +1984,9 @@ def sync_note_images_route(
             return sync_note_images(
                 session=session,
                 joplin=joplin,
-                photo_source=ImmichPhotoSource(immich, known_upload_ids(session)),
+                photo_source=ImmichPhotoSource(
+                    immich, known_upload_ids(session), owner_id=immich.owner_id()
+                ),
                 note_id=note_id,
                 desired_ids=photos,
                 diary_date=pendulum.parse(dt).date() if dt else None,

@@ -6,12 +6,13 @@ from datetime import datetime, timezone
 import pendulum
 from sqlmodel import Session
 
-from mydiary.immich_photos import ARCHIVE_CONTAINER_ROOT, ImmichPhotoSource, capture_window
+from mydiary.immich_photos import ARCHIVE_CONTAINER_ROOT, ImmichPhotoSource, capture_window, classify
 from mydiary.models import TimeZoneChange
 from mydiary.photo_source import PhotoKind, PhotoSource
-from tests.fake_immich import FakeImmich
+from tests.fake_immich import OWNER_ID, FakeImmich
 
 ARCHIVE_LIBRARY = "1ib00000-0000-4000-8000-000000000001"
+SOMEONE_ELSE = "0b0e0000-0000-4000-8000-000000000099"
 
 
 def utc(*args) -> datetime:
@@ -111,3 +112,46 @@ def test_the_bytes_to_shrink_are_the_preview_fetched_only_when_asked_for():
     assert fetched == []
     assert photo.fetch() == real_preview(asset.id)
     assert fetched == [asset.id]
+
+
+class TestClassify:
+    def archive_file(self, immich, **kwargs):
+        return immich.add(
+            original_filename="01-02-03 04-05-06 0042.jpg",
+            original_path=f"{ARCHIVE_CONTAINER_ROOT}/2001/02/01-02-03 04-05-06 0042.jpg",
+            library_id=ARCHIVE_LIBRARY,
+            **kwargs,
+        )
+
+    def test_each_kind(self):
+        immich = FakeImmich()
+        phone = immich.add(original_filename="IMG_0042.HEIC")
+        upload = immich.add(original_filename="beach day.jpg")
+        other = immich.add(original_filename="DSC_0001.JPG", exif_make="Canon", exif_model="EOS")
+        assert [classify(a, {upload.id}, OWNER_ID) for a in (phone, upload, other)] == [
+            PhotoKind.IPHONE,
+            PhotoKind.UPLOAD,
+            PhotoKind.LIBRARY,
+        ]
+
+    def test_without_an_exif_make_only_an_archive_file_is_an_iphone_photo(self):
+        immich = FakeImmich()
+        screenshot = immich.add(original_filename="IMG_0043.PNG", exif_make=None, exif_model=None)
+        archived = self.archive_file(immich, exif_make=None, exif_model=None)
+        assert classify(screenshot, set(), OWNER_ID) is PhotoKind.LIBRARY
+        assert classify(archived, set(), OWNER_ID) is PhotoKind.IPHONE
+
+    def test_an_iphone_photo_owned_by_someone_else_is_a_library_photo(self):
+        immich = FakeImmich()
+        theirs = immich.add(original_filename="IMG_0042.HEIC", owner_id=SOMEONE_ELSE)
+        assert classify(theirs, set(), OWNER_ID) is PhotoKind.LIBRARY
+        # without a known owner, nothing is ruled out by owner
+        assert classify(theirs, set(), None) is PhotoKind.IPHONE
+
+    def test_an_airdropped_iphone_photo_counts_as_an_iphone_photo(self):
+        # any iPhone counts: mydiary can't tell
+        # the diarist's iPhone from another one, so a photo AirDropped into
+        # the diarist's library from another iPhone is an iPhone Photo
+        immich = FakeImmich()
+        airdropped = immich.add(original_filename="IMG_0042.HEIC", exif_model="iPhone 17")
+        assert classify(airdropped, set(), OWNER_ID) is PhotoKind.IPHONE

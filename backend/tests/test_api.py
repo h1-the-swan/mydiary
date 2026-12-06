@@ -1105,7 +1105,7 @@ class TestImages:
         app.dependency_overrides[get_joplin_port] = lambda: joplin
         return joplin
 
-    def test_day_photos_are_the_iphone_photos_taken_in_the_day_s_timezone(
+    def test_day_photos_are_the_iphone_and_library_photos_taken_in_the_day_s_timezone(
         self, session: Session, client: TestClient, immich
     ):
         from datetime import timedelta, timezone
@@ -1118,7 +1118,7 @@ class TestImages:
             )
         )
 
-        def taken(local, name="IMG_0001.HEIC", **kwargs):
+        def taken(local, name, **kwargs):
             # made-up dates; New York is UTC-5 in February
             return immich.add(
                 local_capture_time=local,
@@ -1127,13 +1127,14 @@ class TestImages:
                 **kwargs,
             ).id
 
-        taken(datetime(2001, 2, 2, 23, 59, 50))
-        last = taken(datetime(2001, 2, 3, 23, 59, 59))
+        # each its own image number, or the dedupe would take them for one photo
+        taken(datetime(2001, 2, 2, 23, 59, 50), name="IMG_0001.HEIC")
+        last = taken(datetime(2001, 2, 3, 23, 59, 59), name="IMG_0002.HEIC")
         b = taken(datetime(2001, 2, 3, 12), name="IMG_0011.HEIC")
         a = taken(datetime(2001, 2, 3, 12), name="IMG_0010.HEIC", is_favorite=True)
-        first = taken(datetime(2001, 2, 3, 0, 0, 30))
-        taken(datetime(2001, 2, 3, 9), exif_make="Canon", exif_model="EOS")
-        upload = taken(datetime(2001, 2, 3, 10))
+        first = taken(datetime(2001, 2, 3, 0, 0, 30), name="IMG_0003.HEIC")
+        camera = taken(datetime(2001, 2, 3, 9), name="DSC_0001.JPG", exif_make="Canon", exif_model="EOS")
+        upload = taken(datetime(2001, 2, 3, 10), name="IMG_0004.HEIC")
         session.add(
             MyDiaryImage(
                 immich_asset_id=upload,
@@ -1148,10 +1149,74 @@ class TestImages:
         assert r.status_code == 200
         assert r.json() == [
             {"asset_id": first, "kind": "iphone", "capture_time": "2001-02-03T00:00:30", "is_favorite": False},
+            {"asset_id": camera, "kind": "library", "capture_time": "2001-02-03T09:00:00", "is_favorite": False},
             {"asset_id": a, "kind": "iphone", "capture_time": "2001-02-03T12:00:00", "is_favorite": True},
             {"asset_id": b, "kind": "iphone", "capture_time": "2001-02-03T12:00:00", "is_favorite": False},
             {"asset_id": last, "kind": "iphone", "capture_time": "2001-02-03T23:59:59", "is_favorite": False},
         ]
+
+    def test_a_photo_backed_up_twice_is_listed_once(
+        self, session: Session, client: TestClient, immich, joplin
+    ):
+        from datetime import timezone
+
+        from mydiary.immich_photos import ARCHIVE_CONTAINER_ROOT
+
+        # made-up times; the day is in UTC
+        local = datetime(2001, 2, 3, 10, 0, 7)
+        archive = immich.add(
+            original_filename="01-02-03 10-00-07 0042.jpg",
+            original_path=f"{ARCHIVE_CONTAINER_ROOT}/2001/02/01-02-03 10-00-07 0042.jpg",
+            library_id="11b00000-0000-4000-8000-000000000002",
+            local_capture_time=local,
+            captured_at=local.replace(tzinfo=timezone.utc),
+        ).id
+        phone = immich.add(
+            original_filename="IMG_0042.HEIC",
+            local_capture_time=local,
+            captured_at=local.replace(tzinfo=timezone.utc),
+        ).id
+
+        def listed():
+            return [p["asset_id"] for p in client.get("/photos/day/2001-02-03").json()]
+
+        # the copy in the phone's upload library
+        assert listed() == [phone]
+
+        # an older note links the archive copy, so that's the one listed
+        note_id = joplin.add_note("2001-02-03", "## Images\n")
+        assert client.post(f"/images/sync_note/{note_id}", json=[archive]).status_code == 200
+        assert listed() == [archive]
+
+    def test_a_library_photo_goes_among_the_iphone_photos_by_capture_time(
+        self, session: Session, client: TestClient, immich, joplin
+    ):
+        morning = immich.add(local_capture_time=datetime(2024, 5, 18, 8), original_filename="IMG_0001.HEIC").id
+        evening = immich.add(local_capture_time=datetime(2024, 5, 18, 20), original_filename="IMG_0002.HEIC").id
+        noon = immich.add(
+            local_capture_time=datetime(2024, 5, 18, 12),
+            original_filename="DSC_0001.JPG",
+            exif_make="Canon",
+            exif_model="EOS",
+        ).id
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+        client.post(f"/images/sync_note/{note_id}", json=[morning, evening], params={"dt": "2024-05-18"})
+
+        r = client.post(f"/images/sync_note/{note_id}", json=[morning, evening, noon], params={"dt": "2024-05-18"})
+        assert r.json()["added"] == [noon]
+        rows = client.get(f"/joplin/get_note_images/{note_id}").json()
+        assert [(row["immich_asset_id"], row["kind"]) for row in rows] == [
+            (morning, "iphone"),
+            (noon, "library"),
+            (evening, "iphone"),
+        ]
+
+        r = client.post(f"/images/sync_note/{note_id}", json=[morning, evening])
+        assert r.json()["removed"] == [noon]
+        rows = client.get(f"/joplin/get_note_images/{note_id}").json()
+        assert [row["immich_asset_id"] for row in rows] == [morning, evening]
+        # like an iPhone Photo's, its row goes: re-adding it recreates it
+        assert session.exec(select(MyDiaryImage).where(MyDiaryImage.immich_asset_id == noon)).first() is None
 
     def test_photo_thumbnails_are_cached_and_304(
         self, client: TestClient, immich, tmp_path, monkeypatch

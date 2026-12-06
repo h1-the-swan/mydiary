@@ -277,6 +277,19 @@ def test_it_is_an_immich_port(immich):
     assert isinstance(immich, ImmichPort)
 
 
+class TestTheKeysOwner:
+    def test_is_the_owner_of_the_assets_a_search_finds(self, server, immich):
+        server.add(id=str(uuid.UUID(int=1)), taken=DAY_START)
+        server.add(id=str(uuid.UUID(int=2)), taken=DAY_START)
+        assert immich.owner_id() == OWNER_ID
+        # asked once, then remembered
+        assert immich.owner_id() == OWNER_ID
+        assert len(server.requests) == 1
+
+    def test_is_unknown_while_the_library_is_empty(self, immich):
+        assert immich.owner_id() is None
+
+
 class TestListingACaptureWindow:
     def test_pages_until_it_runs_out_and_keeps_only_timeline_images(self, server, immich):
         inside = [
@@ -441,6 +454,9 @@ class TestLive:
         assert all(start <= a.captured_at <= end for a in live_assets)
         one_page = HttpImmich(os.environ["IMMICH_URL"], os.environ["IMMICH_API_KEY"])
         assert {a.id for a in one_page.list_assets(start, end)} == {a.id for a in live_assets}
+
+    def test_a_search_finds_only_the_key_owner_s_assets(self, live_immich, live_assets):
+        assert {a.owner_id for a in live_assets} == {live_immich.owner_id()}
 
     def test_gets_an_asset_as_listed(self, live_immich, live_assets):
         assert live_immich.get_asset(live_assets[0].id) == live_assets[0]
