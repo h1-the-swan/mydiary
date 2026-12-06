@@ -3,6 +3,7 @@
         <section-header label="Photos" :meta="photoCountLabel" />
         <v-tabs v-model="tab" density="compact">
             <v-tab value="iphone">iPhone photos</v-tab>
+            <v-tab value="library">Library photos</v-tab>
             <v-tab value="uploads">Uploads</v-tab>
         </v-tabs>
         <v-window v-model="tab" class="mt-4">
@@ -16,6 +17,18 @@
                     class="text-medium-emphasis mt-2"
                 >
                     No synced iPhone photos for this day.
+                </p>
+            </v-window-item>
+            <v-window-item value="library">
+                <photo-grid
+                    :items="library.items.value"
+                    @toggle="(item) => (item.selected = !item.selected)"
+                />
+                <p
+                    v-if="!library.items.value.length"
+                    class="text-medium-emphasis mt-2"
+                >
+                    No other photos in the library for this day.
                 </p>
             </v-window-item>
             <v-window-item value="uploads">
@@ -52,6 +65,7 @@ import Axios from 'axios'
 Axios.defaults.baseURL = '/api'
 import {
     dayPhotos,
+    PhotoKind,
     joplinNoteImages,
     MyDiaryImageRead,
     syncNoteImages,
@@ -78,31 +92,37 @@ const syncError = ref('')
 const noteImages = ref<MyDiaryImageRead[]>([])
 
 const iphone = usePhotoSelection()
+const library = usePhotoSelection()
 const uploads = usePhotoSelection()
+const tabs = [iphone, library, uploads]
 
 const noteExists = computed<boolean>(() => {
     return !!props.joplinNoteId && props.joplinNoteId !== 'does_not_exist'
 })
 const syncDisabled = computed<boolean>(() => {
-    return !noteExists.value || !(iphone.dirty.value || uploads.dirty.value)
+    return !noteExists.value || !tabs.some((t) => t.dirty.value)
 })
 const photoCountLabel = computed<string>(() => {
-    const total = iphone.items.value.length + uploads.items.value.length
+    const total = tabs.reduce((n, t) => n + t.items.value.length, 0)
     if (!total) return ''
-    const selected =
-        iphone.selectedIds.value.length + uploads.selectedIds.value.length
+    const selected = tabs.reduce((n, t) => n + t.selectedIds.value.length, 0)
     return selected ? `${total} · ${selected} selected` : `${total}`
 })
 
-async function fetchIphonePhotos() {
+async function fetchDayPhotos() {
     const photos = (await dayPhotos(props.dt)).data
-    iphone.items.value = photos.map((photo) => ({
-        id: photo.asset_id,
-        src: thumbnailSrc(photo.asset_id),
-        selected: false,
-        existing: false,
-        isUpload: false,
-    }))
+    const ofKind = (kind: PhotoKind) =>
+        photos
+            .filter((photo) => photo.kind === kind)
+            .map((photo) => ({
+                id: photo.asset_id,
+                src: thumbnailSrc(photo.asset_id),
+                selected: false,
+                existing: false,
+                isUpload: false,
+            }))
+    iphone.items.value = ofKind(PhotoKind.iphone)
+    library.items.value = ofKind(PhotoKind.library)
 }
 async function fetchUploads() {
     const rows = (await uploadedImagesForDay(props.dt)).data
@@ -122,7 +142,7 @@ async function fetchNoteImages() {
         noteImages.value = (await joplinNoteImages(props.joplinNoteId)).data
     }
 }
-watch(() => props.dt, fetchIphonePhotos, { immediate: true })
+watch(() => props.dt, fetchDayPhotos, { immediate: true })
 watch(() => props.dt, fetchUploads, { immediate: true })
 watch(() => props.joplinNoteId, fetchNoteImages, { immediate: true })
 
@@ -131,24 +151,22 @@ watchEffect(() => {
     const existingIds = noteImages.value
         .map((img) => img.immich_asset_id)
         .filter((id): id is string => !!id)
-    iphone.applyExisting(existingIds)
-    uploads.applyExisting(existingIds)
+    tabs.forEach((t) => t.applyExisting(existingIds))
 })
 
 async function onSync() {
     if (!props.joplinNoteId) return
-    // full desired set: both tabs' selections, plus any note images that
-    // belong to neither tab's universe (defensive: e.g. an upload row from
+    // full desired set: every tab's selections, plus any note images that
+    // belong to no tab's universe (defensive: e.g. an upload row from
     // another day), which should be preserved
     const gridIds = new Set(
-        [...iphone.items.value, ...uploads.items.value].map((item) => item.id)
+        tabs.flatMap((t) => t.items.value).map((item) => item.id)
     )
     const outOfGridIds = noteImages.value
         .map((img) => img.immich_asset_id)
         .filter((id): id is string => !!id && !gridIds.has(id))
     const desired = [
-        ...iphone.selectedIds.value,
-        ...uploads.selectedIds.value,
+        ...tabs.flatMap((t) => t.selectedIds.value),
         ...outOfGridIds,
     ]
     syncing.value = true

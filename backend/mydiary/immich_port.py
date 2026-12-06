@@ -112,6 +112,11 @@ class ImmichPort(Protocol):
         """One asset. `AssetNotFound` if there's none the key can see."""
         ...
 
+    def owner_id(self) -> Optional[str]:
+        """The id of the Immich user the API key belongs to: the diarist.
+        None while that user has no assets."""
+        ...
+
     def thumbnail(self, asset_id: str, size: ThumbnailSize = "thumbnail") -> bytes:
         """Immich's rendition at `size`: `thumbnail` (WebP, 250 px by default)
         or `preview` (JPEG, 1440 px). `MediaNotReady` if it isn't generated yet."""
@@ -156,6 +161,7 @@ class HttpImmich:
         timeout: float = 30,
     ) -> None:
         self.page_size = page_size
+        self._owner_id: Optional[str] = None
         self.client = httpx.Client(
             base_url=f"{url.rstrip('/')}/api",
             headers={"x-api-key": api_key, "Accept": "application/json"},
@@ -203,6 +209,15 @@ class HttpImmich:
             assets.extend(PhotoAsset.from_response(item) for item in found["items"])
             page = found.get("nextPage")
         return assets
+
+    def owner_id(self) -> Optional[str]:
+        # the keys can't read users/me, but a metadata search only finds the
+        # key owner's own assets, so any asset it finds names the owner
+        if self._owner_id is None:
+            found = self._request("POST", "/search/metadata", json={"size": 1, "page": 1})
+            items = found.json()["assets"]["items"]
+            self._owner_id = items[0]["ownerId"] if items else None
+        return self._owner_id
 
     def get_asset(self, asset_id: str) -> PhotoAsset:
         return PhotoAsset.from_response(self._request("GET", f"/assets/{asset_id}").json())

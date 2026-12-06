@@ -3,7 +3,7 @@
 
 from datetime import datetime, timedelta, timezone
 
-from mydiary.photo_dedupe import dedupe_key, img_number, same_photo
+from mydiary.photo_dedupe import dedupe, dedupe_key, img_number, same_photo
 
 from tests.fake_immich import FakeImmich
 
@@ -89,3 +89,58 @@ def test_img_number_reads_both_name_forms():
     # iOS's name for an edited photo
     assert img_number("IMG_E0007.HEIC") == "0007"
     assert img_number("holiday.jpg") is None
+
+
+class TestDedupe:
+    """One asset per photo: the one a note references, otherwise the one in
+    the phone's upload library (the Immich app's)."""
+
+    def pair(self, immich):
+        archive = immich.add(
+            original_filename="01-02-03 04-05-06 0042.jpg",
+            library_id=LIBRARY_ID,
+            local_capture_time=TAKEN,
+            captured_at=TAKEN.replace(tzinfo=timezone.utc),
+        )
+        phone = immich.add(
+            original_filename="IMG_0042.HEIC",
+            local_capture_time=TAKEN.replace(microsecond=250000),
+            captured_at=TAKEN.replace(microsecond=250000, tzinfo=timezone.utc),
+        )
+        return archive, phone
+
+    def test_with_neither_in_a_note_the_phone_upload_wins(self):
+        immich = FakeImmich()
+        archive, phone = self.pair(immich)
+        assert dedupe([archive, phone], in_note=set()) == [phone]
+        assert dedupe([phone, archive], in_note=set()) == [phone]
+
+    def test_the_one_a_note_references_wins(self):
+        immich = FakeImmich()
+        archive, phone = self.pair(immich)
+        assert dedupe([phone, archive], in_note={archive.id}) == [archive]
+
+    def test_two_phone_uploads_with_one_number_stay_apart(self):
+        # e.g. an AirDropped photo whose number another iPhone gave it: only
+        # an archive copy and a phone upload are taken for one photo
+        immich = FakeImmich()
+        mine = immich.add(original_filename="IMG_0042.HEIC", captured_at=TAKEN.replace(tzinfo=timezone.utc))
+        theirs = immich.add(
+            original_filename="IMG_0042.HEIC",
+            captured_at=TAKEN.replace(hour=9, tzinfo=timezone.utc),
+            exif_model="iPhone 17",
+        )
+        assert dedupe([mine, theirs], in_note=set()) == [mine, theirs]
+
+    def test_photos_in_the_same_second_with_different_numbers_stay_apart(self):
+        immich = FakeImmich()
+        first = immich.add(original_filename="IMG_0042.HEIC", local_capture_time=TAKEN)
+        second = immich.add(original_filename="IMG_0043.HEIC", local_capture_time=TAKEN)
+        unnumbered = immich.add(original_filename="saved.png", local_capture_time=TAKEN)
+        also_unnumbered = immich.add(original_filename="saved.png", local_capture_time=TAKEN)
+        assert dedupe([first, second, unnumbered, also_unnumbered], in_note=set()) == [
+            first,
+            second,
+            unnumbered,
+            also_unnumbered,
+        ]

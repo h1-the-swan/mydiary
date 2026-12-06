@@ -93,6 +93,10 @@ class FakeImmich:
     def get_asset(self, asset_id: str) -> PhotoAsset:
         return self._require(asset_id)
 
+    def owner_id(self) -> Optional[str]:
+        # the key's user, as long as it has any assets
+        return OWNER_ID if any(a.owner_id == OWNER_ID for a in self.assets.values()) else None
+
     def thumbnail(self, asset_id: str, size: str = "thumbnail") -> bytes:
         self._require(asset_id)
         if asset_id in self.no_previews:

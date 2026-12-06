@@ -10,9 +10,10 @@ counter alone isn't enough, because it wraps at 9999.
 """
 
 import re
+from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import PurePosixPath
-from typing import Optional, Tuple
+from typing import AbstractSet, Dict, List, Optional, Sequence, Tuple
 
 from .immich_port import PhotoAsset
 
@@ -65,3 +66,37 @@ def dedupe_key(asset: PhotoAsset) -> Optional[DedupeKey]:
     if number is None or asset.local_capture_time is None:
         return None
     return asset.local_capture_time.replace(microsecond=0), number
+
+
+def dedupe(assets: Sequence[PhotoAsset], in_note: AbstractSet[str]) -> List[PhotoAsset]:
+    """One asset for each photo among `assets`, in the order each photo first
+    appears. Copies of one photo are an external library's file (the phone
+    archive) and a direct upload (the phone's), with `same_photo` true of
+    them; two direct uploads are never one photo, which keeps an AirDropped
+    photo apart from one of the diarist's that shares its number. Of the copies of one photo, the one a note references (its id is
+    in `in_note`) wins; otherwise the one in the phone's upload library (a
+    direct upload rather than an external library's file)."""
+    photos: List[List[PhotoAsset]] = []
+    # same_photo needs equal image numbers, so only compare within a number
+    by_number: Dict[str, List[List[PhotoAsset]]] = defaultdict(list)
+    for asset in assets:
+        number = img_number(asset.original_filename)
+        copies = None
+        if number is not None:
+            copies = next(
+                (p for p in by_number[number] if any(_copies(asset, c) for c in p)), None
+            )
+        if copies is None:
+            copies = []
+            photos.append(copies)
+            if number is not None:
+                by_number[number].append(copies)
+        copies.append(asset)
+    return [
+        min(copies, key=lambda a: (a.id not in in_note, a.library_id is not None))
+        for copies in photos
+    ]
+
+
+def _copies(a: PhotoAsset, b: PhotoAsset) -> bool:
+    return (a.library_id is None) != (b.library_id is None) and same_photo(a, b)
