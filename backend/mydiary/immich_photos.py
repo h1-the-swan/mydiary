@@ -11,6 +11,7 @@
   from, keyed by asset id.
 """
 
+import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import PurePosixPath
@@ -21,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from .core import diary_day_start
-from .immich_port import ImmichPort, PhotoAsset
+from .immich_port import ImmichPort, MediaNotReady, PhotoAsset
 from .models import JoplinNoteImageLink, MyDiaryImage
 from .photo_dedupe import camera_roll_name, dedupe
 from .photo_source import PhotoKind, ResolvedPhoto
@@ -30,6 +31,9 @@ from .photo_source import PhotoKind, ResolvedPhoto
 # (Nextcloud's `H1phone_sync`); the archive move keeps this container path
 ARCHIVE_CONTAINER_ROOT = "/mnt/nextcloud-photos"
 UPLOADS_ALBUM = "mydiary uploads"
+# seconds to wait between asks for a new Upload's preview, which Immich makes
+# a few seconds after the file is stored
+UPLOAD_PREVIEW_WAITS = (1, 2, 3, 5, 9)
 
 
 def capture_window(dt: str, session: Session, tz: str = "infer") -> Tuple[pendulum.DateTime, pendulum.DateTime]:
@@ -202,5 +206,21 @@ class ImmichPhotoSource:
             # an Upload has no Capture Time, even if Immich read one from EXIF
             capture_time=None if kind is PhotoKind.UPLOAD else asset.local_capture_time,
             kind=kind,
-            fetch=lambda: self.immich.preview(asset.id),
+            fetch=(
+                (lambda: _preview_once_made(self.immich, asset.id))
+                if kind is PhotoKind.UPLOAD
+                else (lambda: self.immich.preview(asset.id))
+            ),
         )
+
+
+def _preview_once_made(immich: ImmichPort, asset_id: str) -> bytes:
+    """An Upload's preview, waiting through `UPLOAD_PREVIEW_WAITS` while
+    Immich makes it. Other kinds don't wait: a backed-up photo whose preview
+    is missing can stay that way for hours."""
+    for wait in UPLOAD_PREVIEW_WAITS:
+        try:
+            return immich.preview(asset_id)
+        except MediaNotReady:
+            time.sleep(wait)
+    return immich.preview(asset_id)
