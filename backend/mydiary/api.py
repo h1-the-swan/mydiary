@@ -15,6 +15,7 @@ from fastapi import (
     Depends,
     FastAPI,
     File,
+    Form,
     Header,
     HTTPException,
     Query,
@@ -110,6 +111,7 @@ from .immich_port import (
     ImmichError,
     ImmichPort,
     MediaNotReady,
+    PermissionDenied,
     immich_from_env,
 )
 from .photo_source import PhotoKind
@@ -1914,6 +1916,60 @@ def uploaded_images_for_day(dt: str, session: Session = Depends(get_session)):
     ).all()
 
 
+@app.post(
+    "/photos/uploads",
+    operation_id="storeUpload",
+    response_model=MyDiaryImageRead,
+)
+def store_upload_route(
+    *,
+    dt: str,
+    file: UploadFile = File(...),
+    # the browser's File.lastModified, in ms since the epoch
+    last_modified: Optional[int] = Form(default=None),
+    session: Session = Depends(get_session),
+    immich: ImmichPort = Depends(get_immich),
+):
+    """Store one file in Immich as an Upload of the Diary Day `dt`, and add it
+    to the uploads album. Returns its row, which has no resource until the
+    photo is added to a note."""
+    from .immich_photos import StoredAsAnotherKind, store_upload
+
+    filename = Path(file.filename or "").name
+    if not filename:
+        raise HTTPException(status_code=400, detail="upload has no filename")
+    file_time = (
+        pendulum.from_timestamp(last_modified / 1000)
+        if last_modified is not None
+        else None
+    )
+    try:
+        with _immich_errors():
+            try:
+                return store_upload(
+                    session,
+                    immich,
+                    file.file.read(),
+                    filename,
+                    pendulum.parse(dt).date(),
+                    file_time=file_time,
+                )
+            except PermissionDenied as e:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"This app's Immich API key can't store uploads ({e}). "
+                    "A worktree's key is read-only on purpose.",
+                )
+    except StoredAsAnotherKind as e:
+        kind = {PhotoKind.IPHONE: "an iPhone Photo", PhotoKind.LIBRARY: "a Library Photo"}.get(
+            e.kind, "another Photo"
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=f"{filename} is already in Immich as {kind}; pick it from that tab instead.",
+        )
+
+
 @app.get(
     "/images/iphone_captures",
     operation_id="iphoneCaptureTimes",
@@ -1971,11 +2027,13 @@ def sync_note_images_route(
     note_id: str,
     photos: List[str],
     dt: Optional[str] = None,
+    keep_existing: bool = False,
     joplin: JoplinPort = Depends(get_joplin_port),
     immich: ImmichPort = Depends(get_immich),
 ):
     """Two-way sync: make the note's images section match `photos` (the full
-    desired list of Immich asset ids)."""
+    desired list of Immich asset ids). With `keep_existing`, add `photos` to
+    the ones the note already shows instead, and remove nothing."""
     from .image_sync import sync_note_images
     from .immich_photos import ImmichPhotoSource, known_upload_ids
 
@@ -1990,6 +2048,7 @@ def sync_note_images_route(
                 note_id=note_id,
                 desired_ids=photos,
                 diary_date=pendulum.parse(dt).date() if dt else None,
+                keep_existing=keep_existing,
             )
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))

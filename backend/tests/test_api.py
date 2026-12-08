@@ -1,6 +1,6 @@
 import inspect
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import pendulum
 import pytest
 from pathlib import Path
@@ -21,6 +21,7 @@ from mydiary.models import (
     SpellingBeePuzzle,
 )
 from mydiary.api import app, get_mydiary_spotify_or_none, get_session
+from mydiary.immich_photos import UPLOADS_ALBUM
 
 
 @pytest.fixture(name="session")
@@ -1285,6 +1286,153 @@ class TestImages:
         not_diary = joplin.create_note("Shopping list", "## Images\n", joplin.get_or_create_year_folder(2024))
         asset = immich.add()
         assert client.post(f"/images/sync_note/{not_diary}", json=[asset.id]).status_code == 404
+
+    def test_storing_an_upload_keeps_it_in_immich_for_its_diary_day(
+        self, client: TestClient, immich
+    ):
+        from tests.fake_immich import generated_image
+
+        r = client.post(
+            "/photos/uploads",
+            params={"dt": "2024-05-18"},
+            files={"file": ("from a friend.jpg", generated_image(), "image/jpeg")},
+            # File.lastModified, in ms: made up
+            data={"last_modified": "981173106000"},
+        )
+
+        assert r.status_code == 200, r.text
+        row = r.json()
+        (asset_id,) = immich.uploads
+        assert immich.originals[asset_id] == generated_image()
+        assert immich.get_asset(asset_id).captured_at == datetime(2001, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+        assert (row["immich_asset_id"], row["kind"], row["diary_date"]) == (asset_id, "upload", "2024-05-18")
+        assert (row["joplin_resource_id"], row["hash"]) == (None, None)
+        assert row["name"] == "from a friend"
+        # listed in the day's Uploads tab
+        listed = client.get("/images/uploads/2024-05-18").json()
+        assert [x["immich_asset_id"] for x in listed] == [asset_id]
+
+    @staticmethod
+    def _store(client: TestClient, data: bytes, dt: str = "2024-05-18", name: str = "a.jpg"):
+        return client.post("/photos/uploads", params={"dt": dt}, files={"file": (name, data, "image/jpeg")})
+
+    def test_the_uploads_album_is_created_on_first_use_and_reused_after(
+        self, client: TestClient, immich
+    ):
+        from tests.fake_immich import generated_image
+
+        a = self._store(client, generated_image(colour=(1, 2, 3))).json()["immich_asset_id"]
+        assert immich.albums == {UPLOADS_ALBUM: [a]}
+
+        b = self._store(client, generated_image(colour=(4, 5, 6))).json()["immich_asset_id"]
+        assert immich.albums == {UPLOADS_ALBUM: [a, b]}
+
+    def test_a_key_that_cannot_upload_gets_a_clear_error_and_stores_nothing(
+        self, client: TestClient, immich
+    ):
+        from tests.fake_immich import generated_image
+
+        immich.read_only = True
+
+        r = self._store(client, generated_image())
+
+        assert r.status_code == 403
+        assert "can't store uploads" in r.json()["detail"]
+        assert "asset.upload" in r.json()["detail"]
+        assert immich.uploads == []
+        assert client.get("/images/uploads/2024-05-18").json() == []
+
+    def test_an_upload_that_fails_to_go_into_the_note_stays_in_the_uploads_tab(
+        self, client: TestClient, immich, joplin
+    ):
+        from tests.fake_immich import generated_image
+
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+        asset_id = self._store(client, generated_image()).json()["immich_asset_id"]
+        # Immich hasn't made its preview yet, so it can't be shrunk for the note
+        immich.no_previews.add(asset_id)
+
+        r = client.post(
+            f"/images/sync_note/{note_id}",
+            json=[asset_id],
+            params={"dt": "2024-05-18", "keep_existing": True},
+        )
+
+        assert r.status_code == 404
+        (row,) = client.get("/images/uploads/2024-05-18").json()
+        assert (row["immich_asset_id"], row["joplin_resource_id"]) == (asset_id, None)
+        assert asset_id in immich.albums[UPLOADS_ALBUM]
+
+    def test_uploads_are_added_to_the_note_alongside_its_photos(
+        self, client: TestClient, immich, joplin
+    ):
+        from tests.fake_immich import generated_image
+
+        photo = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+        client.post(f"/images/sync_note/{note_id}", json=[photo], params={"dt": "2024-05-18"})
+        upload = self._store(client, generated_image()).json()["immich_asset_id"]
+
+        r = client.post(
+            f"/images/sync_note/{note_id}",
+            json=[upload],
+            params={"dt": "2024-05-18", "keep_existing": True},
+        )
+
+        assert r.status_code == 200
+        rows = client.get(f"/joplin/get_note_images/{note_id}").json()
+        assert [row["immich_asset_id"] for row in rows] == [photo, upload]
+
+    def test_storing_the_same_file_again_gives_back_its_upload(
+        self, client: TestClient, immich
+    ):
+        from tests.fake_immich import generated_image
+
+        first = self._store(client, generated_image())
+        again = self._store(client, generated_image(), dt="2024-05-19")
+
+        assert again.status_code == 200
+        assert again.json()["id"] == first.json()["id"]
+        # it stays an Upload of the day it was first stored to
+        assert again.json()["diary_date"] == "2024-05-18"
+
+    def test_an_upload_whose_album_step_fails_is_kept_and_a_retry_files_it(
+        self, client: TestClient, immich, monkeypatch
+    ):
+        from mydiary.immich_port import ImmichError
+        from tests.fake_immich import generated_image
+
+        real_add = immich.add_to_album
+
+        def unavailable(*args):
+            raise ImmichError("PUT /albums: 500")
+
+        monkeypatch.setattr(immich, "add_to_album", unavailable)
+        assert self._store(client, generated_image()).status_code == 502
+        (row,) = client.get("/images/uploads/2024-05-18").json()
+
+        monkeypatch.setattr(immich, "add_to_album", real_add)
+        again = self._store(client, generated_image())
+        assert again.json()["id"] == row["id"]
+        assert immich.albums == {UPLOADS_ALBUM: [row["immich_asset_id"]]}
+
+    def test_storing_a_file_immich_has_as_another_photo_is_a_conflict(
+        self, session: Session, client: TestClient, immich, joplin
+    ):
+        from tests.fake_immich import generated_image
+
+        # Immich already holds these bytes as an iPhone Photo that a note shows
+        photo = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
+        immich.originals[photo] = generated_image()
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+        client.post(f"/images/sync_note/{note_id}", json=[photo], params={"dt": "2024-05-18"})
+
+        r = self._store(client, generated_image())
+
+        assert r.status_code == 409
+        assert "iphone" in r.json()["detail"].lower()
+        assert client.get("/images/uploads/2024-05-18").json() == []
+        assert UPLOADS_ALBUM not in immich.albums
 
     def test_the_nextcloud_photo_routes_are_gone(self, client: TestClient):
         paths = {route.path for route in app.routes}

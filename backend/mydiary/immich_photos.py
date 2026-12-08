@@ -6,16 +6,18 @@
 - `day_photos`: the day's iPhone and Library Photos, each photo once, oldest
   first.
 - `known_upload_ids`: the asset ids of the Uploads mydiary stored.
+- `store_upload`: keep a file from the browser in Immich as an Upload.
 - `ImmichPhotoSource`: the `PhotoSource` that `sync_note_images` adds photos
   from, keyed by asset id.
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import PurePosixPath
 from typing import AbstractSet, List, Optional, Set, Tuple
 
 import pendulum
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from .core import diary_day_start
@@ -83,6 +85,71 @@ def known_upload_ids(session: Session) -> Set[str]:
             .where(MyDiaryImage.immich_asset_id != None)  # noqa: E711
         ).all()
     )
+
+
+class StoredAsAnotherKind(Exception):
+    """The file is already in Immich as a Photo of another kind."""
+
+    def __init__(self, asset_id: str, kind: Optional[PhotoKind]) -> None:
+        self.asset_id = asset_id
+        self.kind = kind
+        super().__init__(f"Immich already has this file as asset {asset_id} ({kind.value if kind else 'unknown kind'})")
+
+
+def store_upload(
+    session: Session,
+    immich: ImmichPort,
+    data: bytes,
+    filename: str,
+    diary_date: date,
+    file_time: Optional[datetime] = None,
+) -> MyDiaryImage:
+    """Store a file in Immich as an Upload of `diary_date`, and return its row.
+
+    The row (kind `upload`, the Diary Day, no resource yet) is committed
+    before the asset goes into `UPLOADS_ALBUM`, so a file Immich has stored
+    always has a row that lists it in the Uploads tab. `file_time` (aware) is
+    the file's own modification time, for Immich's file dates.
+
+    Immich gives back the asset it already has for bytes it holds. If that's
+    an Upload, its row comes back as it is, still tied to its first Diary Day.
+    If a row has it as another kind of Photo, `StoredAsAnotherKind` is raised.
+    An asset Immich holds that no row knows of becomes an Upload."""
+    asset = immich.upload(data, filename, file_time=file_time)
+    row = _row_for(session, asset.id)
+    if row is None:
+        row = MyDiaryImage(
+            name=PurePosixPath(filename).stem,
+            immich_asset_id=asset.id,
+            kind=PhotoKind.UPLOAD,
+            diary_date=diary_date,
+            # an Upload has no Capture Time; like a row written by sync, it's
+            # stamped with when it was stored, in UTC
+            created_at=pendulum.now(tz="UTC").naive(),
+        )
+        session.add(row)
+        try:
+            session.commit()
+        except IntegrityError:
+            # the same bytes in another request of the batch wrote the row
+            # first (untested: the race is hard to stage through the API)
+            session.rollback()
+            row = _row_for(session, asset.id)
+            if row is None:
+                raise
+        else:
+            session.refresh(row)
+    if row.kind is not PhotoKind.UPLOAD:
+        raise StoredAsAnotherKind(asset.id, row.kind)
+    # also files an earlier Upload whose album step failed
+    immich.add_to_album(UPLOADS_ALBUM, [asset.id])
+    return row
+
+
+def _row_for(session: Session, asset_id: str) -> Optional[MyDiaryImage]:
+    return session.exec(
+        select(MyDiaryImage).where(MyDiaryImage.immich_asset_id == asset_id)
+    ).first()
 
 
 def classify(

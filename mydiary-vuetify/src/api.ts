@@ -10,6 +10,11 @@ import type {
   AxiosResponse
 } from 'axios';
 
+export interface BodyStoreUpload {
+  file: Blob | File;
+  last_modified?: number | null;
+}
+
 export type PhotoKind = typeof PhotoKind[keyof typeof PhotoKind];
 
 
@@ -732,12 +737,17 @@ tz?: string;
 force?: boolean;
 };
 
+export type StoreUploadParams = {
+dt: string;
+};
+
 export type IphoneCaptureTimesParams = {
 since?: string | null;
 };
 
 export type SyncNoteImagesParams = {
 dt?: string | null;
+keep_existing?: boolean;
 };
 
 export type SyncNoteImages200 = { [key: string]: unknown };
@@ -1967,6 +1977,41 @@ export const getUploadedImagesForDayUrl = (dt: string,) => {
 }
 
 /**
+ * Store one file in Immich as an Upload of the Diary Day `dt`, and add it
+ * to the uploads album. Returns its row, which has no resource until the
+ * photo is added to a note.
+ * @summary Store Upload Route
+ */
+export const storeUpload = (
+    bodyStoreUpload: BodyStoreUpload,
+    params: StoreUploadParams, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<MyDiaryImageRead>> => {const formData = new FormData();
+formData.append(`file`, bodyStoreUpload.file);
+if(bodyStoreUpload.last_modified !== undefined && bodyStoreUpload.last_modified !== null) {
+ formData.append(`last_modified`, bodyStoreUpload.last_modified.toString())
+ }
+
+    return axios.post(
+      `/photos/uploads`,
+      formData,{
+    ...options,
+        params: {...params, ...options?.params},}
+    );
+  }
+export const getStoreUploadUrl = (params: StoreUploadParams,) => {
+
+  return axios.create({
+    baseURL: '',
+    params: null,
+  }).getUri({
+    url: `/photos/uploads`,
+    baseURL: '',
+    params,
+
+  });
+}
+
+/**
  * Capture times of diary photos, for filing into an iPhone Photos album.
  *
  * Returns iPhone-sync photos currently referenced by a Joplin note, newest
@@ -2003,7 +2048,8 @@ export const getIphoneCaptureTimesUrl = (params?: IphoneCaptureTimesParams,) => 
 
 /**
  * Two-way sync: make the note's images section match `photos` (the full
- * desired list of Immich asset ids).
+ * desired list of Immich asset ids). With `keep_existing`, add `photos` to
+ * the ones the note already shows instead, and remove nothing.
  * @summary Sync Note Images Route
  */
 export const syncNoteImages = (
@@ -3128,6 +3174,7 @@ export type OwntracksAreasForDayResult = AxiosResponse<unknown>
 export type OwntracksSyncLocationsResult = AxiosResponse<unknown>
 export type OwntracksMapToNoteResult = AxiosResponse<unknown>
 export type UploadedImagesForDayResult = AxiosResponse<MyDiaryImageRead[]>
+export type StoreUploadResult = AxiosResponse<MyDiaryImageRead>
 export type IphoneCaptureTimesResult = AxiosResponse<IPhoneCaptureRead[]>
 export type SyncNoteImagesResult = AxiosResponse<SyncNoteImages200>
 export type CreatePerformSongResult = AxiosResponse<PerformSongRead>

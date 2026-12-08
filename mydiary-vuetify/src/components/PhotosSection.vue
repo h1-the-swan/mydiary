@@ -33,8 +33,11 @@
             </v-window-item>
             <v-window-item value="uploads">
                 <uploads-photo-tab
+                    :dt="dt"
+                    :joplin-note-id="joplinNoteId"
                     :items="uploads.items.value"
                     @toggle="(item) => (item.selected = !item.selected)"
+                    @uploaded="onUploaded"
                 />
             </v-window-item>
         </v-window>
@@ -137,10 +140,12 @@ async function fetchUploads() {
         }))
 }
 async function fetchNoteImages() {
-    noteImages.value = []
-    if (noteExists.value && props.joplinNoteId) {
-        noteImages.value = (await joplinNoteImages(props.joplinNoteId)).data
-    }
+    // assigned once, so a refresh doesn't pass through an empty note, which
+    // would reset unsaved selections (see applyExisting)
+    noteImages.value =
+        noteExists.value && props.joplinNoteId
+            ? (await joplinNoteImages(props.joplinNoteId)).data
+            : []
 }
 watch(() => props.dt, fetchDayPhotos, { immediate: true })
 watch(() => props.dt, fetchUploads, { immediate: true })
@@ -153,6 +158,11 @@ watchEffect(() => {
         .filter((id): id is string => !!id)
     tabs.forEach((t) => t.applyExisting(existingIds))
 })
+
+async function onUploaded() {
+    app.calendarShouldUpdate = true
+    await Promise.all([fetchNoteImages(), fetchUploads()])
+}
 
 async function onSync() {
     if (!props.joplinNoteId) return

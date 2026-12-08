@@ -127,8 +127,11 @@ class ImmichPort(Protocol):
         and decoded from HEIC. `MediaNotReady` if it isn't generated yet."""
         ...
 
-    def upload(self, data: bytes, filename: str) -> PhotoAsset:
-        """Store a file in Immich. Bytes Immich already holds give back the
+    def upload(
+        self, data: bytes, filename: str, file_time: Optional[datetime] = None
+    ) -> PhotoAsset:
+        """Store a file in Immich, dated `file_time` (aware; the file's own
+        modification time) or now. Bytes Immich already holds give back the
         existing asset rather than a copy."""
         ...
 
@@ -228,14 +231,16 @@ class HttpImmich:
     def preview(self, asset_id: str) -> bytes:
         return self.thumbnail(asset_id, size="preview")
 
-    def upload(self, data: bytes, filename: str) -> PhotoAsset:
+    def upload(
+        self, data: bytes, filename: str, file_time: Optional[datetime] = None
+    ) -> PhotoAsset:
         # Immich wants the file's dates; it prefers the EXIF capture time
         # anyway, and an Upload has no Capture Time in mydiary
-        now = _iso(datetime.now(timezone.utc))
+        when = _iso(file_time or datetime.now(timezone.utc))
         r = self._request(
             "POST",
             "/assets",
-            data={"fileCreatedAt": now, "fileModifiedAt": now, "filename": filename},
+            data={"fileCreatedAt": when, "fileModifiedAt": when, "filename": filename},
             files={"assetData": (filename, data)},
         )
         return self.get_asset(r.json()["id"])
