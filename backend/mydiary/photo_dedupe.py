@@ -37,6 +37,12 @@ def img_number(filename: str) -> Optional[str]:
     return m[1] if m else None
 
 
+def camera_roll_name(filename: str) -> bool:
+    """Whether a file has the name an iPhone's camera roll gives it
+    (`IMG_NNNN`, or `IMG_ENNNN` for an edit), as the Immich app uploads it."""
+    return _PHONE_NAME.fullmatch(PurePosixPath(filename).stem) is not None
+
+
 def same_photo(a: PhotoAsset, b: PhotoAsset) -> bool:
     """The dedupe key, or failing that the same camera image number with
     capture instants within `LOOSE_WINDOW` of each other.

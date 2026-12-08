@@ -134,12 +134,25 @@ class TestClassify:
             PhotoKind.LIBRARY,
         ]
 
-    def test_without_an_exif_make_only_an_archive_file_is_an_iphone_photo(self):
+    def test_without_an_exif_make_a_phone_named_file_is_an_iphone_photo(self):
+        # iPhone screenshots and saved images have no make, but keep the
+        # camera roll's IMG_NNNN name; archive files count whatever their name
         immich = FakeImmich()
         screenshot = immich.add(original_filename="IMG_0043.PNG", exif_make=None, exif_model=None)
+        saved = immich.add(original_filename="IMG_0044.JPEG", exif_make=None, exif_model=None)
         archived = self.archive_file(immich, exif_make=None, exif_model=None)
-        assert classify(screenshot, set(), OWNER_ID) is PhotoKind.LIBRARY
-        assert classify(archived, set(), OWNER_ID) is PhotoKind.IPHONE
+        other_name = immich.add(original_filename="download.png", exif_make=None, exif_model=None)
+        assert [classify(a, set(), OWNER_ID) for a in (screenshot, saved, archived, other_name)] == [
+            PhotoKind.IPHONE,
+            PhotoKind.IPHONE,
+            PhotoKind.IPHONE,
+            PhotoKind.LIBRARY,
+        ]
+
+    def test_a_camera_that_also_names_files_img_nnnn_is_a_library_photo(self):
+        immich = FakeImmich()
+        camera = immich.add(original_filename="IMG_0045.JPG", exif_make="Canon", exif_model="EOS")
+        assert classify(camera, set(), OWNER_ID) is PhotoKind.LIBRARY
 
     def test_an_iphone_photo_owned_by_someone_else_is_a_library_photo(self):
         immich = FakeImmich()
