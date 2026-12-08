@@ -21,7 +21,7 @@ from sqlmodel import Session, select
 from .core import diary_day_start
 from .immich_port import ImmichPort, PhotoAsset
 from .models import JoplinNoteImageLink, MyDiaryImage
-from .photo_dedupe import dedupe
+from .photo_dedupe import camera_roll_name, dedupe
 from .photo_source import PhotoKind, ResolvedPhoto
 
 # where Immich's phone-archive external library mounts the archive folder
@@ -89,11 +89,14 @@ def classify(
     asset: PhotoAsset, upload_ids: AbstractSet[str], owner_id: Optional[str] = None
 ) -> PhotoKind:
     """An Upload if mydiary stored it. An iPhone Photo if it belongs to
-    `owner_id` (the diarist; None skips the check) and is in the phone archive
-    or its EXIF says an iPhone took it. Otherwise a Library Photo.
+    `owner_id` (the diarist; None skips the check) and is in the phone archive,
+    its EXIF says an iPhone took it, or it has no EXIF make and the camera
+    roll's `IMG_NNNN` name (a screenshot or saved image). Otherwise a Library
+    Photo.
 
     The archive clause covers archive files whose EXIF has no make or names
-    another camera, which a few percent of them do. Any iPhone counts: mydiary
+    another camera, which a few percent of them do. Other cameras also name
+    files `IMG_NNNN`, but they write their make. Any iPhone counts: mydiary
     can't tell the diarist's from another, so a photo AirDropped into the
     diarist's library from someone else's iPhone is an iPhone Photo too."""
     if asset.id in upload_ids:
@@ -103,7 +106,10 @@ def classify(
     in_archive = asset.library_id is not None and asset.original_path.startswith(
         f"{ARCHIVE_CONTAINER_ROOT}/"
     )
-    from_an_iphone = asset.exif_make == "Apple" and (asset.exif_model or "").startswith("iPhone")
+    from_an_iphone = (asset.exif_make == "Apple" and (asset.exif_model or "").startswith("iPhone")) or (
+        # screenshots and saved images: no EXIF make, but a camera roll name
+        not asset.exif_make and camera_roll_name(asset.original_filename)
+    )
     if in_archive or from_an_iphone:
         return PhotoKind.IPHONE
     return PhotoKind.LIBRARY
