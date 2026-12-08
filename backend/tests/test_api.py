@@ -1343,13 +1343,14 @@ class TestImages:
         assert client.get("/images/uploads/2024-05-18").json() == []
 
     def test_an_upload_that_fails_to_go_into_the_note_stays_in_the_uploads_tab(
-        self, client: TestClient, immich, joplin
+        self, client: TestClient, immich, joplin, monkeypatch
     ):
         from tests.fake_immich import generated_image
 
+        monkeypatch.setattr("mydiary.immich_photos.time.sleep", lambda s: None)
         note_id = joplin.add_note("2024-05-18", "## Images\n")
         asset_id = self._store(client, generated_image()).json()["immich_asset_id"]
-        # Immich hasn't made its preview yet, so it can't be shrunk for the note
+        # Immich never makes its preview, so it can't be shrunk for the note
         immich.no_previews.add(asset_id)
 
         r = client.post(
@@ -1362,6 +1363,28 @@ class TestImages:
         (row,) = client.get("/images/uploads/2024-05-18").json()
         assert (row["immich_asset_id"], row["joplin_resource_id"]) == (asset_id, None)
         assert asset_id in immich.albums[UPLOADS_ALBUM]
+
+    def test_a_new_upload_goes_into_the_note_once_immich_has_its_preview(
+        self, client: TestClient, immich, joplin, monkeypatch
+    ):
+        from tests.fake_immich import generated_image
+
+        waits = []
+        monkeypatch.setattr("mydiary.immich_photos.time.sleep", waits.append)
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+        asset_id = self._store(client, generated_image()).json()["immich_asset_id"]
+        # Immich makes the preview a few seconds after the file is stored
+        immich.previews_pending[asset_id] = 2
+
+        r = client.post(
+            f"/images/sync_note/{note_id}",
+            json=[asset_id],
+            params={"dt": "2024-05-18", "keep_existing": True},
+        )
+
+        assert r.status_code == 200, r.text
+        assert r.json()["added"] == [asset_id]
+        assert len(waits) == 2
 
     def test_uploads_are_added_to_the_note_alongside_its_photos(
         self, client: TestClient, immich, joplin

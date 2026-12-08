@@ -28,7 +28,8 @@ class FakeImmich:
     """Beyond the port, tests get `assets`, `originals` (asset id -> bytes),
     `albums` (name -> asset ids) and `uploads` (asset ids, in order), plus
     `add` to seed an asset, `no_previews` for assets whose renditions aren't
-    generated yet, `read_only` for a key without write permissions, and
+    generated yet, `previews_pending` (asset id -> how many more requests miss
+    before they are), `read_only` for a key without write permissions, and
     `list_calls` (how many times `list_assets` ran)."""
 
     def __init__(self, read_only: bool = False) -> None:
@@ -37,6 +38,7 @@ class FakeImmich:
         self.albums: Dict[str, List[str]] = {}
         self.uploads: List[str] = []
         self.no_previews: set = set()
+        self.previews_pending: Dict[str, int] = {}
         self.read_only = read_only
         self.list_calls = 0
 
@@ -100,6 +102,9 @@ class FakeImmich:
     def thumbnail(self, asset_id: str, size: str = "thumbnail") -> bytes:
         self._require(asset_id)
         if asset_id in self.no_previews:
+            raise MediaNotReady(asset_id)
+        if self.previews_pending.get(asset_id):
+            self.previews_pending[asset_id] -= 1
             raise MediaNotReady(asset_id)
         # a colour of its own, so different assets never share bytes (and with
         # them a Joplin resource id)
