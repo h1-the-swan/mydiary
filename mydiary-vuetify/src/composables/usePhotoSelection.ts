@@ -15,13 +15,17 @@ export function thumbnailSrc(assetId: string): string {
 export function usePhotoSelection() {
     const items = ref<IPhotoItem[]>([])
 
-    // note: only reads item.id here (never item.selected), so calling this
-    // from a watchEffect will not re-trigger when the user toggles selection
+    // Marks the items the note shows. An item whose presence in the note
+    // changed is (de)selected to match; the others keep the diarist's unsaved
+    // selection, so a refresh after an upload doesn't wipe it.
+    // note: only reads item.id and item.existing here (never item.selected),
+    // so calling this from a watchEffect will not re-trigger when the user
+    // toggles selection
     function applyExisting(existingIds: string[]) {
         items.value.forEach((item) => {
             const val = existingIds.includes(item.id)
+            if (val !== item.existing) item.selected = val
             item.existing = val
-            item.selected = val
         })
     }
 

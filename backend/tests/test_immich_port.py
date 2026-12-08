@@ -187,9 +187,11 @@ class MockImmichServer:
             if existing == data:
                 return httpx.Response(200, json={"id": asset_id, "status": "duplicate"})
         asset_id = str(uuid.uuid4())
+        # with no EXIF date, Immich takes the capture time from fileCreatedAt
+        created = fields["fileCreatedAt"][1].decode()
         self.add(
             id=asset_id,
-            taken=datetime(2001, 1, 1, tzinfo=timezone.utc),
+            taken=datetime.fromisoformat(created.replace("Z", "+00:00")),
             filename=filename,
             path=f"/data/upload/{OWNER_ID}/{filename}",
             make=None,
@@ -387,6 +389,21 @@ class TestUploads:
 
         assert asset.original_filename == "some upload.jpg"
         assert immich.get_asset(asset.id) == asset
+
+    def test_an_upload_carries_the_file_s_time(self, immich):
+        # made-up time; a file with no EXIF takes its capture time from it
+        modified = datetime(2001, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+
+        asset = immich.upload(image_bytes(), "a.jpg", file_time=modified)
+
+        assert asset.captured_at == modified
+
+    def test_an_upload_without_a_file_time_is_stamped_now(self, immich):
+        before = datetime.now(timezone.utc).replace(microsecond=0)
+
+        asset = immich.upload(image_bytes(), "a.jpg")
+
+        assert asset.captured_at >= before
 
     def test_uploading_the_same_bytes_again_returns_the_same_asset(self, immich):
         data = image_bytes()

@@ -111,13 +111,23 @@ class FakeImmich:
     def preview(self, asset_id: str) -> bytes:
         return self.thumbnail(asset_id, size="preview")
 
-    def upload(self, data: bytes, filename: str) -> PhotoAsset:
+    def upload(
+        self, data: bytes, filename: str, file_time: Optional[datetime] = None
+    ) -> PhotoAsset:
         if self.read_only:
             raise PermissionDenied("Missing required permission: asset.upload")
         for asset_id, existing in self.originals.items():
             if existing == data:
                 return self.assets[asset_id]
-        asset = self.add(original_filename=filename, exif_make=None, exif_model=None)
+        when = file_time or datetime.now(timezone.utc)
+        asset = self.add(
+            original_filename=filename,
+            exif_make=None,
+            exif_model=None,
+            # with no EXIF date, Immich takes the capture time from the file's dates
+            local_capture_time=when.replace(tzinfo=None),
+            captured_at=when,
+        )
         self.originals[asset.id] = data
         self.uploads.append(asset.id)
         return asset
