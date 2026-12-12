@@ -282,13 +282,13 @@ import {
     createSpellingBeeMisses,
     previewSpellingBeeMisses,
     readSpellingBeeMissesList,
-    upsertSpellingBeePuzzle,
 } from '@/api'
 import {
     HIVE_SIZE,
     MIN_WORD_LEN,
     distinctLetters,
     formatDate,
+    errorText,
     isPangram,
     isoDate,
     missColor,
@@ -430,14 +430,6 @@ function notify(text: string, failed = false) {
     snackbar.value = true
 }
 
-function errorText(error: unknown): string {
-    if (Axios.isAxiosError(error)) {
-        const detail = error.response?.data?.detail
-        if (typeof detail === 'string') return detail
-    }
-    return error instanceof Error ? error.message : String(error)
-}
-
 /**
  * Ask the backend what this add would do, without writing anything. On a
  * failure the old preview is dropped, since it belongs to whatever date was
@@ -496,9 +488,18 @@ async function save() {
     let result
     try {
         result = (
+            // the letters go with the words so the backend checks them against
+            // what was typed, as the preview did, and records them in the same
+            // write. the first letter typed is the center one.
             await createSpellingBeeMisses({
                 puzzle_date: dt,
                 words: parsed.value,
+                center_letter: lettersReady.value
+                    ? puzzleLetters.value[0]
+                    : undefined,
+                outer_letters: lettersReady.value
+                    ? puzzleLetters.value.slice(1)
+                    : undefined,
             })
         ).data
     } catch (error) {
@@ -514,24 +515,7 @@ async function save() {
     ]
     if (result.skipped.length) bits.push(`${result.skipped.length} already recorded`)
     if (result.invalid.length) bits.push(`${result.invalid.length} too short`)
-    let failed = false
-
-    // the first letter typed is the center one; the rest are the outer six
-    if (lettersReady.value) {
-        try {
-            await upsertSpellingBeePuzzle(dt, {
-                center_letter: puzzleLetters.value[0],
-                outer_letters: puzzleLetters.value.slice(1),
-            })
-        } catch (error) {
-            // the words are in, so carry on to the next day, but say so
-            failed = true
-            bits.push(
-                `but the letters ${puzzleLetters.value} weren't saved: ${errorText(error)}`
-            )
-        }
-    }
-    notify(`${bits.join(' · ')}.`, failed)
+    notify(`${bits.join(' · ')}.`)
 
     raw.value = ''
     letterInput.value = ''

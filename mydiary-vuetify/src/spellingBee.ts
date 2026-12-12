@@ -1,3 +1,5 @@
+import Axios from 'axios'
+
 /**
  * Word helpers for the Spelling Bee tracker, mirroring the backend's
  * spelling_bee.py so the entry form can validate a paste as it is typed
@@ -129,4 +131,13 @@ export function missColor(
     const lum = relativeLuminance(hslToRgb(h, s, l))
     const color = (lum + 0.05) / 0.05 > 1.05 / (lum + 0.05) ? '#000' : '#fff'
     return { backgroundColor: `hsl(${h} ${s}% ${l}%)`, color }
+}
+
+/** The backend's own message for a failed request, if it sent one. */
+export function errorText(error: unknown): string {
+    if (Axios.isAxiosError(error)) {
+        const detail = error.response?.data?.detail
+        if (typeof detail === 'string') return detail
+    }
+    return error instanceof Error ? error.message : String(error)
 }

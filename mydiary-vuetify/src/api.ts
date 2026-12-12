@@ -408,6 +408,14 @@ export interface SpellingBeeMissBulkCreate {
   outer_letters?: string | null;
 }
 
+export interface SpellingBeeMissBulkDelete {
+  ids: number[];
+}
+
+export interface SpellingBeeMissBulkDeleteResult {
+  deleted: number;
+}
+
 export interface SpellingBeeMissRead {
   puzzle_date: string;
   word: string;
@@ -2933,6 +2941,34 @@ export const getDeleteSpellingBeeMissUrl = (missId: number,) => {
 }
 
 /**
+ * Remove several misses at once, all or none.
+ *
+ * For undoing a batch filed under the wrong date. A POST, because a DELETE
+ * with a body isn't something every client sends.
+ * @summary Delete Spelling Bee Misses
+ */
+export const deleteSpellingBeeMisses = (
+    spellingBeeMissBulkDelete: SpellingBeeMissBulkDelete, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<SpellingBeeMissBulkDeleteResult>> => {
+    return axios.post(
+      `/spellingbee/misses/delete`,
+      spellingBeeMissBulkDelete,options
+    );
+  }
+export const getDeleteSpellingBeeMissesUrl = () => {
+
+  return axios.create({
+    baseURL: '',
+    params: null,
+  }).getUri({
+    url: `/spellingbee/misses/delete`,
+    baseURL: '',
+
+
+  });
+}
+
+/**
  * @summary Upsert Spelling Bee Puzzle
  */
 export const upsertSpellingBeePuzzle = (
@@ -3188,6 +3224,7 @@ export type ReadSpellingBeeHivesListResult = AxiosResponse<SpellingBeeHiveRead[]
 export type ReadSpellingBeePuzzlesListResult = AxiosResponse<SpellingBeePuzzleRead[]>
 export type UpdateSpellingBeeMissResult = AxiosResponse<SpellingBeeMissRead>
 export type DeleteSpellingBeeMissResult = AxiosResponse<unknown>
+export type DeleteSpellingBeeMissesResult = AxiosResponse<SpellingBeeMissBulkDeleteResult>
 export type UpsertSpellingBeePuzzleResult = AxiosResponse<SpellingBeePuzzleRead>
 export type FetchSpellingBeeDefinitionResult = AxiosResponse<SpellingBeeDefinitionRead>
 export type SendApiJsonGenerateOpenapiJsonGetResult = AxiosResponse<unknown>

@@ -2900,8 +2900,11 @@ def update_spelling_bee_miss(
     miss_data = miss.model_dump(exclude_unset=True)
     if miss_data.get("word"):
         miss_data["word"] = spelling_bee.normalize_word(miss_data["word"])
+    old_date = db_miss.puzzle_date
     db_miss.sqlmodel_update(miss_data)
     session.add(db_miss)
+    if db_miss.puzzle_date != old_date:
+        _drop_letters_if_date_empty(session, old_date)
     session.commit()
     session.refresh(db_miss)
     return _miss_read(db_miss)
@@ -2915,8 +2918,62 @@ def delete_spelling_bee_miss(
     if not db_miss:
         raise HTTPException(status_code=404, detail="SpellingBeeMiss not found")
     session.delete(db_miss)
+    _drop_letters_if_date_empty(session, db_miss.puzzle_date)
     session.commit()
     return {"ok": True}
+
+
+class SpellingBeeMissBulkDelete(SQLModel):
+    ids: List[int]
+
+
+class SpellingBeeMissBulkDeleteResult(SQLModel):
+    deleted: int
+
+
+@app.post(
+    "/spellingbee/misses/delete",
+    operation_id="deleteSpellingBeeMisses",
+    response_model=SpellingBeeMissBulkDeleteResult,
+)
+def delete_spelling_bee_misses(
+    *, session: Session = Depends(get_session), payload: SpellingBeeMissBulkDelete
+):
+    """Remove several misses at once, all or none.
+
+    For undoing a batch filed under the wrong date. A POST, because a DELETE
+    with a body isn't something every client sends.
+    """
+    ids = set(payload.ids)
+    misses = session.exec(select(SpellingBeeMiss).where(SpellingBeeMiss.id.in_(ids))).all()
+    if len(misses) != len(ids):
+        missing = sorted(ids - {m.id for m in misses})
+        raise HTTPException(
+            status_code=404, detail=f"SpellingBeeMiss not found: {missing}"
+        )
+    for miss in misses:
+        session.delete(miss)
+    for puzzle_date in {m.puzzle_date for m in misses}:
+        _drop_letters_if_date_empty(session, puzzle_date)
+    session.commit()
+    return SpellingBeeMissBulkDeleteResult(deleted=len(misses))
+
+
+def _drop_letters_if_date_empty(session: Session, puzzle_date: date) -> None:
+    """Forget a date's recorded letters once no missed words are left on it.
+
+    Letters left on an empty date still feed the consistency check, so a later
+    add for that date would be judged against a puzzle that has no words left,
+    as happens when words filed under the wrong date are removed by hand.
+    """
+    session.flush()
+    remaining = session.exec(
+        select(SpellingBeeMiss.id).where(SpellingBeeMiss.puzzle_date == puzzle_date)
+    ).first()
+    if remaining is None:
+        puzzle = session.get(SpellingBeePuzzle, puzzle_date)
+        if puzzle:
+            session.delete(puzzle)
 
 
 def _upsert_puzzle(
