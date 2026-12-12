@@ -108,8 +108,8 @@ A second checkout can run its own stack next to the main one, on its own ports,
 so a feature doesn't have to stop the app you use every day:
 
 ```sh
-git worktree add ../mydiary-<feature> -b <feature>
-cd ../mydiary-<feature>
+git worktree add ../mydiary-worktrees/<feature> -b <feature>
+cd ../mydiary-worktrees/<feature>
 scripts/bootstrap-worktree.sh --db snapshot   # or --db empty
 docker compose up -d
 ```

@@ -36,6 +36,10 @@ The code is public; the diary is not. **Never commit real location data or other
 
 The app is reachable off-host only over a private Tailscale tailnet, never publicly (`AllowFunnel: false`). Design, gotchas (cert fetch on first request, don't wipe `tailscale_state`): [docs/remote-access.md](docs/remote-access.md).
 
+## Workflow
+
+Every change goes on a branch, on one of three tracks (Light, Isolated, Planned) agreed with the user first. Every commit and every push needs the user's approval. Tracks, review, merging, pushing and background-job rules: [docs/agents/workflow.md](docs/agents/workflow.md).
+
 ## Git worktrees
 
 A second checkout can run its own stack alongside the primary one, set up with `scripts/bootstrap-worktree.sh`. Setup, choosing `--db`, what the worktree stack turns off vs. still shares (Joplin writes hit the real notes!), and teardown: [docs/worktrees.md](docs/worktrees.md).
