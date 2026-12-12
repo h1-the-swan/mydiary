@@ -20,12 +20,13 @@ asset for bytes it already holds, so a rerun repeats such uploads harmlessly.
 
 After a remap, `refresh_capture_times` sets each iPhone row's `created_at` to
 Immich's local Capture Time, which is what the note-writing pipeline places
-photos by.
+photos by. A change bigger than `MAX_TIMEZONE_SHIFT` is reported and not made.
 
 `scripts/remap_photos_to_immich.py` runs both against the app's database.
 """
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Dict, List, Optional, Protocol, TextIO
 from urllib.parse import unquote
 
@@ -38,6 +39,12 @@ from .nextcloud_connector import UPLOADS_BASEDIR
 from .photo_source import PhotoKind
 
 ARCHIVE_BASEDIR = "H1phone_sync"
+
+# The most a row's Capture Time may move in `refresh_capture_times`. A
+# photo's filename time and Immich's local time differ by the timezone it
+# was taken in; a bigger gap means Immich has no EXIF date for it and dated
+# the archive file by when Nextcloud wrote it, which can be days later.
+MAX_TIMEZONE_SHIFT = timedelta(hours=15)
 
 
 class UploadOriginals(Protocol):
@@ -165,6 +172,8 @@ class CaptureTimeReport:
     changed: int = 0
     # iPhone rows whose asset Immich no longer has; their created_at is left
     missing: List[Unmatched] = field(default_factory=list)
+    # iPhone rows that would move by more than MAX_TIMEZONE_SHIFT; left too
+    too_far: List[Unmatched] = field(default_factory=list)
 
 
 def refresh_capture_times(session: Session, immich: ImmichPort, dry_run: bool) -> CaptureTimeReport:
@@ -175,7 +184,8 @@ def refresh_capture_times(session: Session, immich: ImmichPort, dry_run: bool) -
     Rows written from Nextcloud hold the time in the archive filename, which
     is the phone's home time even when the photo was taken elsewhere, and
     some older rows hold it in UTC. Uploads have no Capture Time and are left
-    alone. Safe to re-run."""
+    alone. A row that would move by more than `MAX_TIMEZONE_SHIFT` keeps its
+    time and is reported in `too_far`. Safe to re-run."""
     report = CaptureTimeReport()
     iphone_rows = session.exec(
         select(MyDiaryImage)
@@ -192,6 +202,11 @@ def refresh_capture_times(session: Session, immich: ImmichPort, dry_run: bool) -
             continue
         taken = local_times[row.immich_asset_id]
         if taken is None or taken == row.created_at:
+            continue
+        if row.created_at is not None and abs(taken - row.created_at) > MAX_TIMEZONE_SHIFT:
+            report.too_far.append(
+                Unmatched(row.id, row.nextcloud_path, f"Immich has {taken}, kept {row.created_at}")
+            )
             continue
         report.changed += 1
         if not dry_run:
@@ -254,4 +269,10 @@ def run(
     print(f"  iPhone rows whose asset is gone (left as they are): {len(times.missing)}", file=out)
     for m in times.missing:
         print(f"    row {m.row_id}: {m.nextcloud_path}", file=out)
+    print(
+        f"  iPhone rows more than a timezone shift away (left as they are): {len(times.too_far)}",
+        file=out,
+    )
+    for m in times.too_far:
+        print(f"    row {m.row_id}: {m.nextcloud_path} -- {m.reason}", file=out)
     return 0
