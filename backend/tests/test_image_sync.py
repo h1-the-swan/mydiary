@@ -405,6 +405,29 @@ def test_add_and_remove_with_unknown_ids_preserved(
     assert links[0].sequence_num == 1
 
 
+def test_a_row_the_remap_hasnt_reached_is_left_in_place(
+    db_session: Session, joplin, note_id, db_note
+):
+    # a Nextcloud-era row without an asset id can't be in the desired list,
+    # so it is kept as an unknown ref would be, whatever is desired
+    legacy_res = joplin.create_resource(b"legacy")
+    legacy = add_image_row(db_session, IPHONE_2, legacy_res, link_to=db_note)
+    legacy.immich_asset_id = None
+    legacy.kind = None
+    db_session.add(legacy)
+    db_session.commit()
+    joplin.edit_note(note_id, make_note_body(legacy_res))
+
+    result = sync(db_session, joplin, note_id, [IPHONE_1])
+    assert result["removed"] == []
+    assert f":/{legacy_res}" in joplin.notes[note_id].body
+
+    result = sync(db_session, joplin, note_id, [])
+    assert result["removed"] == [IPHONE_1]
+    assert result["resource_ids"] == [legacy_res]
+    assert db_session.get(MyDiaryImage, legacy.id) is not None
+
+
 def test_a_new_photo_goes_between_the_photos_taken_either_side(
     db_session: Session, joplin, note_id, db_note
 ):
