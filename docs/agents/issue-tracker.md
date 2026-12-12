@@ -24,7 +24,12 @@ Ideas and todos that nobody is working on yet live in `.scratch/backlog/`, one f
   - `Type: task | research | prototype | grilling`
   - `Blocked by: none` or `Blocked by: NN, NN`, optionally followed by a note in parentheses
 - A finished feature keeps its directory, with its spec set to `Status: done`. The spec plus its resolved issues are the record of what was built and why; don't move it anywhere.
+- A feature's implementation plan, if it has one, is `.scratch/<feature-slug>/plan.md`, next to the spec. Its progress notes for resuming across sessions are `.scratch/<feature-slug>/RESUME.md`. Neither is committed; see [workflow.md](workflow.md#what-stays-out-of-git).
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
+
+## No labels
+
+This tracker has no labels or triage roles. Skills that apply one (`ready-for-agent`, `needs-triage` and the like, from `to-spec`, `to-tickets` and `triage`) skip that step here, and don't need `/setup-matt-pocock-skills` to be run. A new ticket starts at `Status: open`. A spec's state is its `Status:` line alone.
 
 ## Keeping it current
 

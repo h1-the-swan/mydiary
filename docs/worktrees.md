@@ -4,15 +4,26 @@ A second checkout can run its own stack alongside the primary one, so a feature
 can be developed on its own branch without stopping the main app:
 
 ```sh
-git worktree add ../mydiary-<feature> -b <feature>
-cd ../mydiary-<feature>
+git worktree add ../mydiary-worktrees/<feature> -b <feature>
+cd ../mydiary-worktrees/<feature>
 scripts/bootstrap-worktree.sh --db snapshot   # or --db empty
 docker compose up -d
 ```
 
-The script picks free host ports and writes the worktree's root `.env`. Compose
-derives its project name from the directory, so containers, networks and
-volumes are separate automatically.
+Run these from the primary checkout. Worktrees go in a `mydiary-worktrees/`
+directory beside it, one per feature, named by the feature's slug.
+Which work gets a worktree at all is in
+[agents/workflow.md](agents/workflow.md#tracks).
+
+The script picks free host ports and writes the worktree's root `.env`. That
+file sets `COMPOSE_PROJECT_NAME` to the directory name, with `mydiary-` put in
+front unless it already starts with it. Containers, networks and volumes are
+therefore separate from every other stack, and they keep their names if the
+directory moves later. A worktree bootstrapped before this setting existed
+has no such line, so its stack takes its name from the directory. Add the
+line to its `.env` before moving it, or the moved stack starts on fresh
+volumes. The script refuses to set up a new worktree whose project name
+already has containers, since two checkouts of one slug would share volumes.
 
 Sharing the credentials takes two mechanisms, and it's worth knowing why. The
 script leaves host symlinks (`backend/.env`, `mydiary-vuetify/.env`, the three
@@ -134,10 +145,10 @@ Then close the feature out in the issue tracker (see
 ## Tearing one down
 
 ```sh
-cd ../mydiary-<feature>
+cd ../mydiary-worktrees/<feature>
 docker compose down -v
 cd -
-git worktree remove ../mydiary-<feature> && git branch -d <feature>
+git worktree remove ../mydiary-worktrees/<feature> && git branch -d <feature>
 ```
 
 `git worktree remove` will fail with `Permission denied`. The containers run as
@@ -145,9 +156,9 @@ root and leave root-owned `__pycache__` and `.pytest_cache` directories behind
 in the bind-mounted `backend/`. Clear them with a container before removing:
 
 ```sh
-docker run --rm -v /abs/path/to/mydiary-<feature>:/wt alpine \
+docker run --rm -v "$(realpath ../mydiary-worktrees/<feature>)":/wt alpine \
   sh -c 'rm -rf /wt/* /wt/.[!.]*'
-rmdir ../mydiary-<feature> && git worktree prune
+rmdir ../mydiary-worktrees/<feature> && git worktree prune
 ```
 
 That wipes gitignored files as well, so first look through
@@ -156,8 +167,10 @@ as agent build notes. Copy those into `.scratch/<feature>/`. The database
 snapshot, `.env` files and token caches are copies made at bootstrap, and can
 go. The worktree's `.scratch` is a symlink, and `rm -rf` removes only the link.
 
-`git branch -d` refuses a branch that was squash-merged on GitHub, because
-none of its commits are on main. Check that the squash commit has the same
+PRs are normally merged with a merge commit (see
+[agents/workflow.md](agents/workflow.md#merging)), and `git branch -d` works
+after one. It refuses a branch that was squash-merged on GitHub instead,
+because none of its commits are on main. Check that the squash commit has the same
 tree as the branch tip, then delete it with `-D`:
 
 ```sh
