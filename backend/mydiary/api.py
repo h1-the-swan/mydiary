@@ -370,11 +370,12 @@ class IPhoneCaptureRead(SQLModel):
     # UTC, or leaving the microseconds on (they hold the camera counter, see
     # below) would each break every match.
     capture_local: str
-    # The 4-digit counter the Nextcloud filename ends with, e.g. "4230" from
-    # IMG_4230. A hint for debugging only -- it is not monotonic and not unique
-    # across sources -- and None when the filename doesn't end in digits.
+    # The camera's 4-digit counter from the original filename, e.g. "4230"
+    # from "26-07-15 18-33-23 4230" or IMG_4230. A hint for debugging only --
+    # it is not monotonic and not unique across sources -- and None when the
+    # filename holds no counter.
     img_number: Optional[str] = None
-    nextcloud_path: str
+    asset_id: str
 
 
 class DogRead(DogBase):
@@ -527,17 +528,37 @@ def parse_dt(dt: str, tz: str = "local") -> pendulum.DateTime:
     return pendulum.parse(dt, tz=tz)
 
 
-def img_number_from_nextcloud_path(nextcloud_path: str) -> Optional[str]:
-    """Trailing camera counter from a Nextcloud auto-upload filename.
+_UTC_OFFSET = re.compile(r"([+-])(\d{2}):?(\d{2})?")
 
-    "H1phone_sync/2026/07/26-07-15%2018-33-23%204230.jpg" -> "4230".
-    None when the stem doesn't end in four digits -- filenames like
-    "23-12-10 11-38-04 zed_" do occur (see
-    MyDiaryNextcloud.parse_datetime_from_filepath, which pads them to 0000).
+
+def parse_phone_zone(offset: str) -> Union[pendulum.FixedTimezone, pendulum.Timezone]:
+    """The phone's timezone as the Shortcut sends it: a UTC offset (`+09:00`,
+    `-0400`, `+05`, `Z`) or an IANA name (`Europe/Paris`).
+
+    A name is better: Shortcuts renders each photo's date with the zone's DST
+    rules for that date, which a fixed offset gets wrong for photos from
+    before a DST switch. A leading space counts as `+`, because an unescaped
+    `+` in a query string decodes to a space. ValueError for anything else,
+    or beyond ±14:00.
     """
-    stem = Path(requests.utils.unquote(nextcloud_path)).stem
-    tail = stem[-4:]
-    return tail if tail.isnumeric() else None
+    text = offset.strip()
+    if "/" in text:
+        try:
+            return pendulum.timezone(text)
+        except ValueError:  # pendulum's InvalidTimezone
+            raise ValueError(f"not a UTC offset or timezone name: {offset!r}")
+    if text.upper() == "Z":
+        return pendulum.FixedTimezone(0)
+    if offset[:1] == " " and text[:1].isdigit():
+        text = "+" + text
+    m = _UTC_OFFSET.fullmatch(text)
+    if not m:
+        raise ValueError(f"not a UTC offset or timezone name: {offset!r}")
+    sign, hours, minutes = m[1], int(m[2]), int(m[3] or 0)
+    seconds = hours * 3600 + minutes * 60
+    if minutes >= 60 or seconds > 14 * 3600:
+        raise ValueError(f"not a UTC offset or timezone name: {offset!r}")
+    return pendulum.FixedTimezone(-seconds if sign == "-" else seconds)
 
 
 def require_api_token(x_api_key: str = Header(default="")):
@@ -1980,41 +2001,81 @@ def store_upload_route(
 def iphone_capture_times(
     *,
     session: Session = Depends(get_session),
+    immich: ImmichPort = Depends(get_immich),
     since: Optional[str] = None,
+    offset: Optional[str] = None,
 ):
     """Capture times of diary photos, for filing into an iPhone Photos album.
 
-    Returns iPhone-sync photos currently referenced by a Joplin note, newest
-    last. `since` defaults to 14 days ago -- a rolling window rather than a
+    Returns iPhone Photos currently referenced by a Joplin note, newest last.
+    `since` defaults to 14 days ago -- a rolling window rather than a
     high-water mark, because Shortcuts has no durable cross-run state. Re-runs
     are cheap: the Shortcut's `Album is not Diary` filter makes an already-filed
     photo a no-op.
 
-    Manual uploads are excluded on purpose: they may not exist in the phone's
-    library at all.
+    `offset` is the phone's current UTC offset (`+09:00`) or, better, its
+    timezone name (`Europe/Paris`). With it, `capture_local` is the capture
+    instant shown in that zone, which is how Shortcuts renders `Date Created`,
+    so photos taken in another timezone still match. Without it, `capture_local` is the stored Capture Time.
+
+    Uploads and Library Photos are excluded on purpose: they may not exist in
+    the phone's library at all.
     """
+    from .photo_dedupe import img_number
+
+    phone_zone = None
+    if offset is not None:
+        try:
+            phone_zone = parse_phone_zone(offset)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
     if since is None:
         since_dt = pendulum.now().subtract(days=14).start_of("day").naive()
     else:
         since_dt = pendulum.parse(since).start_of("day").naive()
     images = session.exec(
         select(MyDiaryImage)
-        .where(MyDiaryImage.nextcloud_path.like("H1phone_sync/%"))
+        .where(MyDiaryImage.kind == PhotoKind.IPHONE)
+        .where(MyDiaryImage.immich_asset_id != None)  # noqa: E711
         .where(MyDiaryImage.joplin_resource_id != None)  # noqa: E711
         .where(MyDiaryImage.created_at >= since_dt)
         .order_by(MyDiaryImage.created_at)
     ).all()
+    instants = _capture_instants(immich, images) if phone_zone is not None and images else {}
+
+    def capture_local(img: MyDiaryImage) -> datetime:
+        instant = instants.get(img.immich_asset_id)
+        if instant is None:
+            # no offset given, or Immich has lost the asset
+            return img.created_at
+        return pendulum.instance(instant).in_timezone(phone_zone)
+
     return [
         IPhoneCaptureRead(
             # strftime, not .isoformat(): isoformat() would emit the
-            # microseconds, which hold the camera counter rather than real
-            # sub-second precision and would break the Shortcut's match.
-            capture_local=img.created_at.strftime("%Y-%m-%dT%H:%M:%S"),
-            img_number=img_number_from_nextcloud_path(img.nextcloud_path),
-            nextcloud_path=img.nextcloud_path,
+            # microseconds and the offset, either of which breaks the
+            # Shortcut's match.
+            capture_local=capture_local(img).strftime("%Y-%m-%dT%H:%M:%S"),
+            img_number=img_number(img.name) if img.name else None,
+            asset_id=img.immich_asset_id,
         )
         for img in images
     ]
+
+
+def _capture_instants(immich: ImmichPort, images: List[MyDiaryImage]) -> Dict[str, datetime]:
+    """Asset id -> capture instant, from one Immich search around the rows'
+    Capture Times. These are wall-clock times in the capture timezone, so a
+    day's margin either side covers every UTC offset."""
+    times = [img.created_at for img in images]
+    margin = pendulum.duration(days=1)
+    with _immich_errors():
+        assets = immich.list_assets(
+            taken_after=pendulum.instance(min(times), tz="UTC") - margin,
+            taken_before=pendulum.instance(max(times), tz="UTC") + margin,
+        )
+    wanted = {img.immich_asset_id for img in images}
+    return {a.id: a.captured_at for a in assets if a.id in wanted and a.captured_at is not None}
 
 
 def _immich_photo_source(session: Session, immich: ImmichPort):

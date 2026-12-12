@@ -125,7 +125,7 @@ export interface HTTPValidationError {
 export interface IPhoneCaptureRead {
   capture_local: string;
   img_number?: string | null;
-  nextcloud_path: string;
+  asset_id: string;
 }
 
 export interface JoplinNote {
@@ -771,6 +771,7 @@ dt: string;
 
 export type IphoneCaptureTimesParams = {
 since?: string | null;
+offset?: string | null;
 };
 
 export type ActivePhotoJobParams = {
@@ -2039,14 +2040,19 @@ export const getStoreUploadUrl = (params: StoreUploadParams,) => {
 /**
  * Capture times of diary photos, for filing into an iPhone Photos album.
  *
- * Returns iPhone-sync photos currently referenced by a Joplin note, newest
- * last. `since` defaults to 14 days ago -- a rolling window rather than a
+ * Returns iPhone Photos currently referenced by a Joplin note, newest last.
+ * `since` defaults to 14 days ago -- a rolling window rather than a
  * high-water mark, because Shortcuts has no durable cross-run state. Re-runs
  * are cheap: the Shortcut's `Album is not Diary` filter makes an already-filed
  * photo a no-op.
  *
- * Manual uploads are excluded on purpose: they may not exist in the phone's
- * library at all.
+ * `offset` is the phone's current UTC offset (`+09:00`) or, better, its
+ * timezone name (`Europe/Paris`). With it, `capture_local` is the capture
+ * instant shown in that zone, which is how Shortcuts renders `Date Created`,
+ * so photos taken in another timezone still match. Without it, `capture_local` is the stored Capture Time.
+ *
+ * Uploads and Library Photos are excluded on purpose: they may not exist in
+ * the phone's library at all.
  * @summary Iphone Capture Times
  */
 export const iphoneCaptureTimes = (

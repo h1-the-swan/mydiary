@@ -32,6 +32,7 @@ from mydiary.api import (
 from mydiary.photo_jobs import PhotoJobRegistry
 from tests.photo_job_helpers import failed_photos, sync
 from mydiary.immich_photos import UPLOADS_ALBUM
+from mydiary.photo_source import PhotoKind
 
 
 @pytest.fixture(name="session")
@@ -1489,131 +1490,193 @@ class TestIPhoneCaptureTimes:
     def _token(self, monkeypatch):
         monkeypatch.setenv("MYDIARY_API_TOKEN", self.TOKEN)
 
+    @pytest.fixture
+    def immich(self, client: TestClient):
+        from mydiary.api import get_immich
+        from tests.fake_immich import FakeImmich
+
+        immich = FakeImmich()
+        app.dependency_overrides[get_immich] = lambda: immich
+        return immich
+
     @property
     def auth(self):
         return {"X-API-Key": self.TOKEN}
 
     @staticmethod
-    def _img(session: Session, path, created_at, resource_id="res1", **kw):
+    def _img(
+        session: Session,
+        name,
+        created_at,
+        resource_id="res1",
+        kind=PhotoKind.IPHONE,
+        asset_id=None,
+    ):
         img = MyDiaryImage(
-            hash=f"h{created_at}",
-            nextcloud_path=path,
+            hash=f"h{created_at}{name}",
+            name=name,
+            immich_asset_id=asset_id or f"asset-{name}",
+            kind=kind,
             created_at=pendulum.parse(created_at).naive(),
             thumbnail_size=1234,
             joplin_resource_id=resource_id,
-            **kw,
         )
         session.add(img)
         session.commit()
         return img
 
-    def test_requires_api_key(self, client: TestClient):
+    def _get(self, client: TestClient, **params):
+        r = client.get(
+            "/images/iphone_captures",
+            params={"since": "2026-07-01", **params},
+            headers=self.auth,
+        )
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def test_requires_api_key(self, client: TestClient, immich):
         assert client.get("/images/iphone_captures").status_code == 401
         r = client.get(
             "/images/iphone_captures", headers={"X-API-Key": "wrong"}
         )
         assert r.status_code == 401
+        r = client.get(
+            "/images/iphone_captures",
+            params={"offset": "+09:00"},
+            headers={"X-API-Key": "wrong"},
+        )
+        assert r.status_code == 401
 
-    def test_unset_token_fails_closed(self, client: TestClient, monkeypatch):
+    def test_unset_token_fails_closed(self, client: TestClient, monkeypatch, immich):
         # a missing MYDIARY_API_TOKEN must deny, not allow
         monkeypatch.delenv("MYDIARY_API_TOKEN", raising=False)
         r = client.get("/images/iphone_captures", headers={"X-API-Key": ""})
         assert r.status_code == 401
 
-    def test_capture_local_preserves_filename_wall_clock(
-        self, session: Session, client: TestClient
+    def test_response_shape(self, session: Session, client: TestClient, immich):
+        self._img(session, "26-07-28 09-56-03 0045", "2026-07-28T09:56:03", asset_id="a-1")
+        assert self._get(client) == [
+            {"capture_local": "2026-07-28T09:56:03", "img_number": "0045", "asset_id": "a-1"}
+        ]
+
+    def test_capture_local_is_naive_to_the_second(
+        self, session: Session, client: TestClient, immich
     ):
         """The format is a contract with the Shortcut: naive, to the second.
 
-        No UTC conversion, no offset, and no microseconds -- created_at's
-        microseconds hold the camera counter, not sub-second precision.
+        No offset and no microseconds, with or without `offset`.
         """
-        self._img(
-            session,
-            "H1phone_sync/2026/07/26-07-28%2009-56-03%200045.jpg",
-            "2026-07-28T09:56:03.004500",
+        self._img(session, "26-07-28 09-56-03 0045", "2026-07-28T09:56:03.004500", asset_id="a-1")
+        immich.add(
+            id="a-1",
+            local_capture_time=datetime(2026, 7, 28, 9, 56, 3, 4500),
+            captured_at=datetime(2026, 7, 28, 13, 56, 3, 4500, tzinfo=timezone.utc),
         )
-        r = client.get(
-            "/images/iphone_captures",
-            params={"since": "2026-07-01"},
-            headers=self.auth,
-        )
-        assert r.status_code == 200
-        assert r.json()[0]["capture_local"] == "2026-07-28T09:56:03"
+        assert self._get(client)[0]["capture_local"] == "2026-07-28T09:56:03"
+        assert self._get(client, offset="-04:00")[0]["capture_local"] == "2026-07-28T09:56:03"
 
-    def test_shortcut_contains_match_works(self, session: Session, client: TestClient):
+    def test_shortcut_contains_match_works(self, session: Session, client: TestClient, immich):
         """Regression guard for the actual matching mechanism.
 
         Shortcuts formats a photo's date as ISO 8601 with an offset; the
         Shortcut then tests `contains` against capture_local. Verified on
         device 2026-08-09 with exactly these two strings.
         """
-        self._img(
-            session,
-            "H1phone_sync/2026/07/26-07-28%2009-56-03%200045.jpg",
-            "2026-07-28T09:56:03.004500",
-        )
-        r = client.get(
-            "/images/iphone_captures",
-            params={"since": "2026-07-01"},
-            headers=self.auth,
-        )
+        self._img(session, "26-07-28 09-56-03 0045", "2026-07-28T09:56:03")
         shortcuts_iso = "2026-07-28T09:56:03-04:00"
-        assert r.json()[0]["capture_local"] in shortcuts_iso
+        assert self._get(client)[0]["capture_local"] in shortcuts_iso
 
-    def test_excludes_uploads_and_unsynced(self, session: Session, client: TestClient):
-        self._img(
-            session, "H1phone_sync/2026/07/26-07-10%2010-00-00%200001.jpg",
-            "2026-07-10T10:00:00",
+    def test_photo_taken_in_another_timezone(self, session: Session, client: TestClient, immich):
+        """Taken at 09:00 in UTC+9, viewed on a phone back at UTC-4: Shortcuts
+        shows `Date Created` as 20:00 the evening before."""
+        self._img(session, "IMG_0101", "2026-07-20T09:00:00", asset_id="a-away")
+        immich.add(
+            id="a-away",
+            original_filename="IMG_0101.HEIC",
+            local_capture_time=datetime(2026, 7, 20, 9, 0, 0),
+            captured_at=datetime(2026, 7, 20, 0, 0, 0, tzinfo=timezone.utc),
         )
-        # manual upload -- may not exist in the phone's library at all
-        self._img(
-            session, "mydiary_uploads/2026/07/scan.jpg", "2026-07-11T10:00:00",
+        # without offset: the stored Capture Time, in the capture timezone
+        assert self._get(client)[0]["capture_local"] == "2026-07-20T09:00:00"
+        assert self._get(client, offset="-04:00")[0]["capture_local"] == "2026-07-19T20:00:00"
+        # still on the trip: the phone's offset is the capture timezone's
+        assert self._get(client, offset="+09:00")[0]["capture_local"] == "2026-07-20T09:00:00"
+
+    @pytest.mark.parametrize(
+        "offset", ["-04:00", "-0400", "-04", " 05:30", "+05:30", "Z", "+00:00"]
+    )
+    def test_offset_spellings(self, session: Session, client: TestClient, immich, offset):
+        self._img(session, "IMG_0102", "2026-07-20T12:00:00", asset_id="a-1")
+        immich.add(
+            id="a-1",
+            local_capture_time=datetime(2026, 7, 20, 12, 0, 0),
+            captured_at=datetime(2026, 7, 20, 12, 0, 0, tzinfo=timezone.utc),
         )
+        expected = {
+            "-04:00": "08:00:00", "-0400": "08:00:00", "-04": "08:00:00",
+            # an unescaped "+" arrives as a space
+            " 05:30": "17:30:00", "+05:30": "17:30:00",
+            "Z": "12:00:00", "+00:00": "12:00:00",
+        }[offset]
+        assert self._get(client, offset=offset)[0]["capture_local"] == f"2026-07-20T{expected}"
+
+    def test_timezone_name_follows_dst(self, session: Session, client: TestClient, immich):
+        """A fixed offset is right only on one side of a DST switch; a zone
+        name renders each photo the way Shortcuts does, with that date's
+        rules. Paris is UTC+1 in winter and UTC+2 in summer."""
+        for name, when in [("IMG_0201", datetime(2026, 1, 10, 12)), ("IMG_0202", datetime(2026, 7, 10, 12))]:
+            self._img(session, name, when.isoformat(), asset_id=name)
+            immich.add(id=name, local_capture_time=when, captured_at=when.replace(tzinfo=timezone.utc))
+        times = [i["capture_local"] for i in self._get(client, since="2026-01-01", offset="Europe/Paris")]
+        assert times == ["2026-01-10T13:00:00", "2026-07-10T14:00:00"]
+        fixed = [i["capture_local"] for i in self._get(client, since="2026-01-01", offset="+01:00")]
+        assert fixed == ["2026-01-10T13:00:00", "2026-07-10T13:00:00"]
+
+    @pytest.mark.parametrize(
+        "offset", ["", "9", "+9:00", "+15:00", "+05:75", "EST", "+09:00:00", "Not/AZone"]
+    )
+    def test_bad_offset_is_422(self, session: Session, client: TestClient, immich, offset):
+        r = client.get(
+            "/images/iphone_captures", params={"offset": offset}, headers=self.auth
+        )
+        assert r.status_code == 422
+
+    def test_offset_falls_back_when_immich_lost_the_asset(
+        self, session: Session, client: TestClient, immich
+    ):
+        self._img(session, "IMG_0103", "2026-07-20T09:00:00", asset_id="a-gone")
+        assert self._get(client, offset="-04:00")[0]["capture_local"] == "2026-07-20T09:00:00"
+
+    def test_without_offset_immich_is_not_asked(
+        self, session: Session, client: TestClient, immich
+    ):
+        self._img(session, "IMG_0104", "2026-07-20T09:00:00")
+        self._get(client)
+        assert immich.list_calls == 0
+
+    def test_excludes_other_kinds_and_unsynced(
+        self, session: Session, client: TestClient, immich
+    ):
+        self._img(session, "26-07-10 10-00-00 0001", "2026-07-10T10:00:00", asset_id="a-iphone")
+        # Uploads and Library Photos may not exist in the phone's library at all
+        self._img(session, "scan", "2026-07-11T10:00:00", kind=PhotoKind.UPLOAD)
+        self._img(session, "DSC_0002", "2026-07-11T11:00:00", kind=PhotoKind.LIBRARY)
         # not currently in a note
-        self._img(
-            session, "H1phone_sync/2026/07/26-07-12%2010-00-00%200003.jpg",
-            "2026-07-12T10:00:00", resource_id=None,
-        )
-        r = client.get(
-            "/images/iphone_captures",
-            params={"since": "2026-07-01"},
-            headers=self.auth,
-        )
-        paths = [i["nextcloud_path"] for i in r.json()]
-        assert paths == ["H1phone_sync/2026/07/26-07-10%2010-00-00%200001.jpg"]
+        self._img(session, "26-07-12 10-00-00 0003", "2026-07-12T10:00:00", resource_id=None)
+        assert [i["asset_id"] for i in self._get(client)] == ["a-iphone"]
 
-    def test_since_filters_and_orders(self, session: Session, client: TestClient):
-        for day, n in [("05", "0001"), ("10", "0002"), ("20", "0003")]:
-            self._img(
-                session,
-                f"H1phone_sync/2026/07/26-07-{day}%2010-00-00%20{n}.jpg",
-                f"2026-07-{day}T10:00:00",
-            )
-        r = client.get(
-            "/images/iphone_captures",
-            params={"since": "2026-07-10"},
-            headers=self.auth,
-        )
-        times = [i["capture_local"] for i in r.json()]
+    def test_since_filters_and_orders(self, session: Session, client: TestClient, immich):
+        for day, n in [("20", "0003"), ("05", "0001"), ("10", "0002")]:
+            self._img(session, f"26-07-{day} 10-00-00 {n}", f"2026-07-{day}T10:00:00")
+        times = [i["capture_local"] for i in self._get(client, since="2026-07-10")]
         assert times == ["2026-07-10T10:00:00", "2026-07-20T10:00:00"]
 
-    def test_img_number(self, session: Session, client: TestClient):
-        self._img(
-            session, "H1phone_sync/2026/07/26-07-15%2018-33-23%204230.jpg",
-            "2026-07-15T18:33:23.423000",
-        )
+    def test_img_number(self, session: Session, client: TestClient, immich):
+        self._img(session, "26-07-15 18-33-23 4230", "2026-07-15T18:33:23")
+        self._img(session, "IMG_0077", "2026-07-15T19:00:00")
         # the "zed_" style filename really occurs; must be null, not "0000"
-        self._img(
-            session, "H1phone_sync/2026/07/26-07-16%2011-38-04%20zed_.jpg",
-            "2026-07-16T11:38:04",
-        )
-        r = client.get(
-            "/images/iphone_captures",
-            params={"since": "2026-07-01"},
-            headers=self.auth,
-        )
-        assert [i["img_number"] for i in r.json()] == ["4230", None]
+        self._img(session, "26-07-16 11-38-04 zed_", "2026-07-16T11:38:04")
+        assert [i["img_number"] for i in self._get(client)] == ["4230", "0077", None]
 
 
 class TestTags:
