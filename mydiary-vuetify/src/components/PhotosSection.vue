@@ -79,6 +79,7 @@ import {
     usePhotoSelection,
 } from '@/composables/usePhotoSelection'
 import PhotoGrid from '@/components/PhotoGrid.vue'
+import { NotAddedPhoto, notAddedMessage } from '@/util'
 import SectionHeader from '@/components/SectionHeader.vue'
 import UploadsPhotoTab from '@/components/UploadsPhotoTab.vue'
 import { useAppStore } from '@/store/app'
@@ -182,7 +183,10 @@ async function onSync() {
     syncing.value = true
     syncError.value = ''
     try {
-        await syncNoteImages(props.joplinNoteId, desired, { dt: props.dt })
+        const r = await syncNoteImages(props.joplinNoteId, desired, {
+            dt: props.dt,
+        })
+        syncError.value = notAddedMessage(r.data.failed as NotAddedPhoto[])
         app.calendarShouldUpdate = true
         await fetchNoteImages()
         await fetchUploads()

@@ -1278,11 +1278,19 @@ class TestImages:
         (row,) = client.get(f"/joplin/get_note_images/{note_id}").json()
         assert (row["immich_asset_id"], row["kind"]) == (two, "iphone")
 
-    def test_syncing_an_unknown_asset_or_into_a_non_diary_note_is_404(
+    def test_a_photo_that_can_t_be_added_is_reported_with_the_rest_added(
         self, client: TestClient, immich, joplin
     ):
+        photo = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
         note_id = joplin.add_note("2024-05-18", "## Images\n")
-        assert client.post(f"/images/sync_note/{note_id}", json=["no-such-asset"]).status_code == 404
+
+        r = client.post(f"/images/sync_note/{note_id}", json=["no-such-asset", photo])
+
+        assert r.status_code == 200
+        assert r.json()["added"] == [photo]
+        assert r.json()["failed"] == [{"asset_id": "no-such-asset", "reason": "Immich doesn't have it"}]
+
+    def test_syncing_into_a_non_diary_note_is_404(self, client: TestClient, immich, joplin):
         not_diary = joplin.create_note("Shopping list", "## Images\n", joplin.get_or_create_year_folder(2024))
         asset = immich.add()
         assert client.post(f"/images/sync_note/{not_diary}", json=[asset.id]).status_code == 404
@@ -1359,7 +1367,8 @@ class TestImages:
             params={"dt": "2024-05-18", "keep_existing": True},
         )
 
-        assert r.status_code == 404
+        assert r.status_code == 200
+        assert r.json()["failed"] == [{"asset_id": asset_id, "reason": "Immich hasn't made its preview yet"}]
         (row,) = client.get("/images/uploads/2024-05-18").json()
         assert (row["immich_asset_id"], row["joplin_resource_id"]) == (asset_id, None)
         assert asset_id in immich.albums[UPLOADS_ALBUM]

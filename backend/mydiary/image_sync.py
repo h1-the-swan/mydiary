@@ -3,18 +3,21 @@
 DESCRIPTION = """Two-way sync between a set of photo ids and the images section of a Joplin diary note."""
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from enum import Enum
 from datetime import date, datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import pendulum
 from sqlmodel import Session, select
 
 from .core import reduce_size_recurse
 from .diary_note import DiaryNote, image_resource_ids_of, resource_ref
+from .immich_port import AssetNotFound, ImmichError, MediaNotReady
 from .joplin_port import JoplinPort
 from .models import MyDiaryImage
-from .photo_source import PhotoKind, PhotoSource
+from .photo_source import PhotoKind, PhotoSource, ResolvedPhoto
 
 import logging
 
@@ -112,6 +115,122 @@ def shrink_photo(
     )
 
 
+PREPARE_WORKERS = 4
+
+
+class PhotoState(str, Enum):
+    """Where a photo is in a sync. A photo being added goes
+    `queued → fetching → shrinking → adding → ready → done`, a photo being
+    removed `removing → done`, and either can end `failed` instead. `ready`
+    means in Joplin and waiting for the note write: only once that commits
+    is a photo `done`."""
+
+    QUEUED = "queued"
+    FETCHING = "fetching"
+    SHRINKING = "shrinking"
+    ADDING = "adding"
+    READY = "ready"
+    DONE = "done"
+    FAILED = "failed"
+    REMOVING = "removing"
+
+
+# how far along each state is, for a progress bar; a failed photo keeps the
+# fraction of the state it failed in
+STATE_FRACTION = {
+    PhotoState.QUEUED: 0.0,
+    PhotoState.FETCHING: 0.4,
+    PhotoState.SHRINKING: 0.8,
+    PhotoState.ADDING: 0.9,
+    PhotoState.READY: 0.95,
+    PhotoState.DONE: 1.0,
+    PhotoState.REMOVING: 0.0,
+}
+
+# called with (asset id, state, fraction, reason); the reason, for the day
+# page, is given with `failed` and is None otherwise
+ProgressCallback = Callable[[str, PhotoState, float, Optional[str]], None]
+
+
+class _Progress:
+    """Reports each photo's states to an optional callback, and remembers
+    them, so a failed batch can fail every photo that hadn't finished."""
+
+    def __init__(self, callback: Optional[ProgressCallback]) -> None:
+        self.callback = callback
+        self.last: Dict[str, Tuple[PhotoState, float]] = {}
+
+    def __call__(
+        self, asset_id: Optional[str], state: PhotoState, reason: Optional[str] = None
+    ) -> None:
+        if asset_id is None:
+            return
+        if state is PhotoState.FAILED:
+            fraction = self.last.get(asset_id, (state, 0.0))[1]
+        else:
+            fraction = STATE_FRACTION[state]
+        # each photo's states come from one thread at a time: its worker
+        # while it's prepared, then the sync's own thread
+        self.last[asset_id] = (state, fraction)
+        if self.callback is not None:
+            self.callback(asset_id, state, fraction, reason)
+
+    def fail_unfinished(self, reason: str) -> None:
+        for asset_id, (state, _) in list(self.last.items()):
+            if state not in (PhotoState.DONE, PhotoState.FAILED):
+                self(asset_id, PhotoState.FAILED, reason)
+
+
+def _prepare(
+    photo_source: PhotoSource, photo_id: str, report: _Progress
+) -> Tuple[ResolvedPhoto, ShrunkPhoto]:
+    """Look a photo up, fetch it and shrink it. Runs on a worker thread, so
+    it touches neither the database session nor Joplin."""
+    report(photo_id, PhotoState.FETCHING)
+    resolved = photo_source.resolve(photo_id)
+    data = resolved.fetch()
+    report(photo_id, PhotoState.SHRINKING)
+    return resolved, shrink_photo(data)
+
+
+def _failure_reason(e: Exception) -> str:
+    """Why a photo couldn't be prepared, in words for the day page."""
+    if isinstance(e, MediaNotReady):
+        return "Immich hasn't made its preview yet"
+    if isinstance(e, AssetNotFound):
+        return "Immich doesn't have it"
+    return str(e) or type(e).__name__
+
+
+def _prepare_all(
+    photo_source: PhotoSource, photo_ids: List[str], report: _Progress
+) -> Dict[str, Union[Tuple[ResolvedPhoto, ShrunkPhoto], Exception]]:
+    """`_prepare` each photo on a pool of `PREPARE_WORKERS` threads, giving
+    each photo id its result or the exception that stopped it. Results are
+    keyed by id, so the order they finish in doesn't matter."""
+    if not photo_ids:
+        return {}
+    outcomes: Dict[str, Union[Tuple[ResolvedPhoto, ShrunkPhoto], Exception]] = {}
+    with ThreadPoolExecutor(
+        max_workers=min(PREPARE_WORKERS, len(photo_ids)), thread_name_prefix="prepare"
+    ) as pool:
+        futures = {
+            pool.submit(_prepare, photo_source, pid, report): pid for pid in photo_ids
+        }
+        for future in as_completed(futures):
+            photo_id = futures[future]
+            try:
+                outcomes[photo_id] = future.result()
+            except Exception as e:
+                # an Immich error explains itself; anything else may be a bug
+                logger.warning(
+                    f"couldn't prepare photo {photo_id}: {e!r}",
+                    exc_info=not isinstance(e, ImmichError),
+                )
+                outcomes[photo_id] = e
+    return outcomes
+
+
 def sync_note_images(
     session: Session,
     joplin: JoplinPort,
@@ -120,6 +239,7 @@ def sync_note_images(
     desired_ids: List[str],
     diary_date: Optional[date] = None,
     keep_existing: bool = False,
+    progress: Optional[ProgressCallback] = None,
 ) -> dict:
     """Make the note's images section show exactly the photos in desired_ids.
 
@@ -146,7 +266,38 @@ def sync_note_images(
 
     The write goes through `DiaryNote.edit()`, whose mirror refresh rebuilds
     the note's image links from the section it wrote.
+
+    The photos to add are prepared (looked up, fetched and shrunk) on
+    `PREPARE_WORKERS` threads; Joplin and the database are only touched from
+    the calling thread. A photo that fails to prepare is left out and listed
+    in the result's `failed` with a reason, and the rest are written. A
+    failure after that, the note write's included, raises, and the edit
+    rolls the rows back.
+
+    `progress`, if given, is called with each photo's states (`PhotoState`)
+    as they happen, from the worker threads as well as the calling one, and
+    with a reason for each `failed`. On a raise, every photo reported so far
+    and not yet `done` or `failed` is reported `failed`, with the error as
+    its reason.
     """
+    report = _Progress(progress)
+    try:
+        return _sync(session, joplin, photo_source, note_id, desired_ids, diary_date, keep_existing, report)
+    except BaseException as e:
+        report.fail_unfinished(str(e) or type(e).__name__)
+        raise
+
+
+def _sync(
+    session: Session,
+    joplin: JoplinPort,
+    photo_source: PhotoSource,
+    note_id: str,
+    desired_ids: List[str],
+    diary_date: Optional[date],
+    keep_existing: bool,
+    report: _Progress,
+) -> dict:
     diary_note = DiaryNote.get(joplin, note_id)
     with diary_note.edit(session) as edit:
         current_ids = image_resource_ids_of(edit.note.body)
@@ -182,14 +333,30 @@ def sync_note_images(
                 "note_id": note_id,
                 "added": [],
                 "removed": [],
+                "failed": [],
                 "resource_ids": current_ids,
             }
 
+        for photo_id in to_add:
+            report(photo_id, PhotoState.QUEUED)
+        for img in to_remove.values():
+            report(img.immich_asset_id, PhotoState.REMOVING)
+
         added_images: List[MyDiaryImage] = []
+        failed: List[dict] = []
         new_resource_ids: List[str] = []
-        new_photos = [photo_source.resolve(photo_id) for photo_id in to_add]
-        for resolved in new_photos:
-            photo = shrink_photo(resolved.fetch())
+        new_photos: List[ResolvedPhoto] = []
+        prepared = _prepare_all(photo_source, to_add, report)
+        for photo_id in to_add:
+            outcome = prepared[photo_id]
+            if isinstance(outcome, Exception):
+                reason = _failure_reason(outcome)
+                report(photo_id, PhotoState.FAILED, reason)
+                failed.append({"asset_id": photo_id, "reason": reason})
+                continue
+            resolved, photo = outcome
+            new_photos.append(resolved)
+            report(photo_id, PhotoState.ADDING)
             resource_id = edit.add_resource(photo.data, title=resolved.name)
             new_image = photo.image_row(
                 resource_id,
@@ -219,6 +386,7 @@ def sync_note_images(
             session.add(new_image)
             added_images.append(new_image)
             new_resource_ids.append(resource_id)
+            report(photo_id, PhotoState.READY)
             logger.debug(f"new resource id: {resource_id}")
 
         # rebuild the section: kept refs in their original order (unknown ids
@@ -257,9 +425,13 @@ def sync_note_images(
             session.delete(img)
         logger.info(f"updating note: {edit.note.title}")
 
+    # the edit has written the note and committed the rows
+    for img in added_images + list(to_remove.values()):
+        report(img.immich_asset_id, PhotoState.DONE)
     return {
         "note_id": note_id,
         "added": [img.immich_asset_id for img in added_images],
         "removed": [img.immich_asset_id for img in to_remove.values()],
+        "failed": failed,
         "resource_ids": final_refs,
     }

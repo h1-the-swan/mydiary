@@ -105,7 +105,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { storeUpload, syncNoteImages } from '@/api'
-import { detailOf } from '@/util'
+import { NotAddedPhoto, detailOf, notAddedMessage } from '@/util'
 import { IPhotoItem } from '@/composables/usePhotoSelection'
 import PhotoGrid from '@/components/PhotoGrid.vue'
 
@@ -226,10 +226,15 @@ async function onUpload() {
             .filter((id): id is string => !!id)
         if (assetIds.length) {
             try {
-                await syncNoteImages(noteId, assetIds, {
+                const r = await syncNoteImages(noteId, assetIds, {
                     dt,
                     keep_existing: true,
                 })
+                // those left out stay in Immich and in this tab, unselected
+                const notAdded = notAddedMessage(
+                    r.data.failed as NotAddedPhoto[]
+                )
+                if (notAdded) errors.push(`Stored, but ${notAdded}`)
             } catch (e: any) {
                 // they stay in Immich and in this tab, unselected
                 errors.push(
