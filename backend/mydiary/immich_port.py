@@ -15,9 +15,10 @@ keeps none of that, and raw responses are never logged.
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import List, Literal, Optional, Protocol, runtime_checkable
+from typing import Annotated, List, Literal, Optional, Protocol, runtime_checkable
 
 import httpx
+from pydantic import StringConstraints
 
 import logging
 
@@ -28,6 +29,16 @@ logger = root_logger.getChild(__name__)
 MAX_PAGE_SIZE = 1000
 
 ThumbnailSize = Literal["thumbnail", "preview"]
+
+# An Immich asset id (a UUID), for the routes to check what a client sends:
+# the adapter puts ids into URL paths, where a "?" or "/" would change the
+# request.
+AssetId = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    ),
+]
 
 
 class ImmichError(Exception):

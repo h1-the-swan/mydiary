@@ -26,6 +26,9 @@ from tests.fake_immich import FakeImmich
 from tests.photo_job_helpers import finished
 from tests.in_memory_joplin import InMemoryJoplin
 
+# a well-formed asset id that the fake Immich doesn't have
+MISSING = "a5e70000-0000-4000-8000-0000000000ff"
+
 
 @pytest.fixture
 def engine():
@@ -191,13 +194,13 @@ def test_a_partly_failed_job_gives_the_failed_photo_s_reason(client, immich, jop
     good = photo(immich, 9)
     note_id = joplin.add_note("2024-05-18", "## Images\n")
 
-    r = client.post(f"/photo_jobs/{note_id}", json={"photos": ["no-such-asset", good]})
+    r = client.post(f"/photo_jobs/{note_id}", json={"photos": [MISSING, good]})
     job = finished(client, r.json()["id"])
 
     assert job["status"] == "partly-failed"
     by_id = {p["asset_id"]: p for p in job["photos"]}
     assert by_id[good]["state"] == "done"
-    assert (by_id["no-such-asset"]["state"], by_id["no-such-asset"]["reason"]) == (
+    assert (by_id[MISSING]["state"], by_id[MISSING]["reason"]) == (
         "failed",
         "Immich doesn't have it",
     )
@@ -205,10 +208,16 @@ def test_a_partly_failed_job_gives_the_failed_photo_s_reason(client, immich, jop
 
 def test_a_job_where_every_photo_fails_has_failed(client, joplin):
     note_id = joplin.add_note("2024-05-18", "## Images\n")
-    r = client.post(f"/photo_jobs/{note_id}", json={"photos": ["no-such-asset"]})
+    r = client.post(f"/photo_jobs/{note_id}", json={"photos": [MISSING]})
     job = finished(client, r.json()["id"])
     assert job["status"] == "failed"
     assert job["photos"][0]["state"] == "failed"
+
+
+def test_an_asset_id_that_isn_t_a_uuid_is_refused(client, joplin):
+    note_id = joplin.add_note("2024-05-18", "## Images\n")
+    r = client.post(f"/photo_jobs/{note_id}", json={"photos": [f"{MISSING}?x"]})
+    assert r.status_code == 422
 
 
 def test_a_job_on_a_note_that_isn_t_a_diary_note_fails_with_the_reason(

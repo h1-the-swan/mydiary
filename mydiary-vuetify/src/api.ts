@@ -523,6 +523,7 @@ export interface SpotifyTrackHistoryRead {
 }
 
 export interface StartPhotoJob {
+  /** @items.pattern ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ */
   photos: string[];
   keep_existing?: boolean;
   dt?: string | null;

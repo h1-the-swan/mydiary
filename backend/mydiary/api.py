@@ -107,6 +107,7 @@ from .models import (
     PracticeRun,
 )
 from .immich_port import (
+    AssetId,
     AssetNotFound,
     HttpImmich,
     ImmichError,
@@ -1681,7 +1682,7 @@ def day_photos_route(
     responses={200: {"content": {"image/webp": {}}}},
 )
 def photo_thumbnail(
-    asset_id: str, request: Request, immich: ImmichPort = Depends(get_immich)
+    asset_id: AssetId, request: Request, immich: ImmichPort = Depends(get_immich)
 ):
     """Immich's `thumbnail` rendition, through mydiary's disk cache."""
     from . import thumbnail_cache
@@ -2107,7 +2108,7 @@ def get_job_joplin_factory() -> Callable[[], ContextManager[JoplinPort]]:
 
 
 class StartPhotoJob(SQLModel):
-    photos: List[str]  # the desired Immich asset ids
+    photos: List[AssetId]  # the desired Immich asset ids
     keep_existing: bool = False
     dt: Optional[str] = None
 
