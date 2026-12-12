@@ -261,6 +261,32 @@ class TestCaptureTimes:
         assert [m.nextcloud_path for m in report.missing] == [IPHONE_PATHS[0]]
         assert self.capture_times(remapped)[IPHONE_PATHS[0]] == datetime(2001, 2, 3, 4, 5, 6)
 
+    def test_a_move_bigger_than_a_timezone_shift_is_reported_and_left_alone(
+        self, remapped, immich
+    ):
+        # a screenshot without an EXIF date: Immich dates the archive copy by
+        # when Nextcloud wrote the file, days later
+        asset_id = asset_id_at(immich, IPHONE_PATHS[0])
+        immich.assets[asset_id] = replace(
+            immich.assets[asset_id], local_capture_time=datetime(2001, 2, 13, 4, 5, 6)
+        )
+
+        report = refresh_capture_times(remapped, immich, dry_run=False)
+
+        assert report.changed == len(IPHONE_PATHS) - 1
+        assert [m.nextcloud_path for m in report.too_far] == [IPHONE_PATHS[0]]
+        assert self.capture_times(remapped)[IPHONE_PATHS[0]] == datetime(2001, 2, 3, 4, 5, 6)
+
+    def test_run_lists_the_moves_it_left_alone(self, remapped, immich, originals):
+        asset_id = asset_id_at(immich, IPHONE_PATHS[0])
+        immich.assets[asset_id] = replace(
+            immich.assets[asset_id], local_capture_time=datetime(2001, 2, 13, 4, 5, 6)
+        )
+        out = io.StringIO()
+        assert run(remapped, immich, originals, dry_run=True, out=out) == 0
+        assert "more than a timezone shift away (left as they are): 1" in out.getvalue()
+        assert IPHONE_PATHS[0] in out.getvalue()
+
     def test_run_refreshes_them_after_the_remap(self, remapped, immich, originals):
         out = io.StringIO()
         assert run(remapped, immich, originals, dry_run=False, out=out) == 0
