@@ -1,6 +1,7 @@
+import contextlib
 import inspect
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import pendulum
 import pytest
 from pathlib import Path
@@ -20,7 +21,21 @@ from mydiary.models import (
     SpellingBeeMiss,
     SpellingBeePuzzle,
 )
-from mydiary.api import app, get_mydiary_spotify_or_none, get_session
+from mydiary.api import (
+    app,
+    get_job_joplin_factory,
+    get_job_session_factory,
+    get_mydiary_spotify_or_none,
+    get_photo_jobs,
+    get_session,
+)
+from mydiary.photo_jobs import PhotoJobRegistry
+from tests.photo_job_helpers import failed_photos, sync
+from mydiary.immich_photos import UPLOADS_ALBUM
+from mydiary.photo_source import PhotoKind
+
+# a well-formed asset id that the fake Immich doesn't have
+MISSING_ASSET = "a5e70000-0000-4000-8000-0000000000ff"
 
 
 @pytest.fixture(name="session")
@@ -50,6 +65,11 @@ def client_fixture(session: Session):
     app.dependency_overrides[get_session] = get_session_override
     # PerformSong saves look up their track; never reach the real Spotify here
     app.dependency_overrides[get_mydiary_spotify_or_none] = lambda: None
+    # Photo Jobs use the test's session from their thread; the test waits
+    # for each job, so the two never use it at once
+    app.dependency_overrides[get_job_session_factory] = lambda: lambda: contextlib.nullcontext(session)
+    jobs = PhotoJobRegistry()
+    app.dependency_overrides[get_photo_jobs] = lambda: jobs
     client = TestClient(app)
     yield client
     app.dependency_overrides.clear()
@@ -1205,45 +1225,384 @@ class TestImages:
         assert len(data) == 1
         assert data[0]["joplin_resource_id"] == "knownres"
 
-    def test_thumbnail_route_caches_and_304s(
-        self, client: TestClient, tmp_path, monkeypatch, rootdir
+    @pytest.fixture
+    def immich(self, client: TestClient):
+        from mydiary.api import get_immich
+        from tests.fake_immich import FakeImmich
+
+        immich = FakeImmich()
+        app.dependency_overrides[get_immich] = lambda: immich
+        return immich
+
+    @pytest.fixture
+    def joplin(self, client: TestClient):
+        from mydiary.api import get_joplin_port
+        from tests.in_memory_joplin import InMemoryJoplin
+
+        joplin = InMemoryJoplin()
+        app.dependency_overrides[get_joplin_port] = lambda: joplin
+        app.dependency_overrides[get_job_joplin_factory] = lambda: lambda: contextlib.nullcontext(joplin)
+        return joplin
+
+    def test_day_photos_are_the_iphone_and_library_photos_taken_in_the_day_s_timezone(
+        self, session: Session, client: TestClient, immich
     ):
-        from mydiary.nextcloud_connector import MyDiaryNextcloud
+        from datetime import timedelta, timezone
 
+        from mydiary.photo_source import PhotoKind
+
+        session.add(
+            TimeZoneChange(
+                changed_at=datetime(2000, 1, 1), tz_before="UTC", tz_after="America/New_York"
+            )
+        )
+
+        def taken(local, name, **kwargs):
+            # made-up dates; New York is UTC-5 in February
+            return immich.add(
+                local_capture_time=local,
+                captured_at=(local + timedelta(hours=5)).replace(tzinfo=timezone.utc),
+                original_filename=name,
+                **kwargs,
+            ).id
+
+        # each its own image number, or the dedupe would take them for one photo
+        taken(datetime(2001, 2, 2, 23, 59, 50), name="IMG_0001.HEIC")
+        last = taken(datetime(2001, 2, 3, 23, 59, 59), name="IMG_0002.HEIC")
+        b = taken(datetime(2001, 2, 3, 12), name="IMG_0011.HEIC")
+        a = taken(datetime(2001, 2, 3, 12), name="IMG_0010.HEIC", is_favorite=True)
+        first = taken(datetime(2001, 2, 3, 0, 0, 30), name="IMG_0003.HEIC")
+        camera = taken(datetime(2001, 2, 3, 9), name="DSC_0001.JPG", exif_make="Canon", exif_model="EOS")
+        upload = taken(datetime(2001, 2, 3, 10), name="IMG_0004.HEIC")
+        session.add(
+            MyDiaryImage(
+                immich_asset_id=upload,
+                kind=PhotoKind.UPLOAD,
+                created_at=datetime(2001, 2, 5),
+                diary_date=date(2001, 2, 3),
+            )
+        )
+        session.commit()
+
+        r = client.get("/photos/day/2001-02-03")
+        assert r.status_code == 200
+        assert r.json() == [
+            {"asset_id": first, "kind": "iphone", "capture_time": "2001-02-03T00:00:30", "is_favorite": False},
+            {"asset_id": camera, "kind": "library", "capture_time": "2001-02-03T09:00:00", "is_favorite": False},
+            {"asset_id": a, "kind": "iphone", "capture_time": "2001-02-03T12:00:00", "is_favorite": True},
+            {"asset_id": b, "kind": "iphone", "capture_time": "2001-02-03T12:00:00", "is_favorite": False},
+            {"asset_id": last, "kind": "iphone", "capture_time": "2001-02-03T23:59:59", "is_favorite": False},
+        ]
+
+    def test_a_photo_backed_up_twice_is_listed_once(
+        self, session: Session, client: TestClient, immich, joplin
+    ):
+        from datetime import timezone
+
+        from mydiary.immich_photos import ARCHIVE_CONTAINER_ROOT
+
+        # made-up times; the day is in UTC
+        local = datetime(2001, 2, 3, 10, 0, 7)
+        archive = immich.add(
+            original_filename="01-02-03 10-00-07 0042.jpg",
+            original_path=f"{ARCHIVE_CONTAINER_ROOT}/2001/02/01-02-03 10-00-07 0042.jpg",
+            library_id="11b00000-0000-4000-8000-000000000002",
+            local_capture_time=local,
+            captured_at=local.replace(tzinfo=timezone.utc),
+        ).id
+        phone = immich.add(
+            original_filename="IMG_0042.HEIC",
+            local_capture_time=local,
+            captured_at=local.replace(tzinfo=timezone.utc),
+        ).id
+
+        def listed():
+            return [p["asset_id"] for p in client.get("/photos/day/2001-02-03").json()]
+
+        # the copy in the phone's upload library
+        assert listed() == [phone]
+
+        # an older note links the archive copy, so that's the one listed
+        note_id = joplin.add_note("2001-02-03", "## Images\n")
+        assert sync(client, note_id, [archive])["status"] == "succeeded"
+        assert listed() == [archive]
+
+    def test_a_library_photo_goes_among_the_iphone_photos_by_capture_time(
+        self, session: Session, client: TestClient, immich, joplin
+    ):
+        morning = immich.add(local_capture_time=datetime(2024, 5, 18, 8), original_filename="IMG_0001.HEIC").id
+        evening = immich.add(local_capture_time=datetime(2024, 5, 18, 20), original_filename="IMG_0002.HEIC").id
+        noon = immich.add(
+            local_capture_time=datetime(2024, 5, 18, 12),
+            original_filename="DSC_0001.JPG",
+            exif_make="Canon",
+            exif_model="EOS",
+        ).id
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+        sync(client, note_id, [morning, evening], dt="2024-05-18")
+
+        job = sync(client, note_id, [morning, evening, noon], dt="2024-05-18")
+        assert job["added"] == [noon]
+        rows = client.get(f"/joplin/get_note_images/{note_id}").json()
+        assert [(row["immich_asset_id"], row["kind"]) for row in rows] == [
+            (morning, "iphone"),
+            (noon, "library"),
+            (evening, "iphone"),
+        ]
+
+        job = sync(client, note_id, [morning, evening])
+        assert job["removed"] == [noon]
+        rows = client.get(f"/joplin/get_note_images/{note_id}").json()
+        assert [row["immich_asset_id"] for row in rows] == [morning, evening]
+        # like an iPhone Photo's, its row goes: re-adding it recreates it
+        assert session.exec(select(MyDiaryImage).where(MyDiaryImage.immich_asset_id == noon)).first() is None
+
+    def test_a_thumbnail_asset_id_that_isn_t_a_uuid_is_refused(self, client: TestClient, immich):
+        # an encoded "?" would otherwise end the Immich path, and the asset's
+        # metadata would come back as the thumbnail
+        asset = immich.add()
+        assert client.get(f"/photos/{asset.id}%3F/thumbnail").status_code == 422
+
+    def test_photo_thumbnails_are_cached_and_304(
+        self, client: TestClient, immich, tmp_path, monkeypatch
+    ):
         monkeypatch.setenv("MYDIARY_CACHE_DIR", str(tmp_path))
-        image_bytes = (
-            Path(rootdir).joinpath("images/24-05-18 13-50-28 9143.jpg").read_bytes()
-        )
+        asset = immich.add()
         calls = []
-
-        async def fake_aget(self, path_to_file, w=512, h=512):
-            calls.append(path_to_file)
-            return image_bytes
-
-        monkeypatch.setattr(MyDiaryNextcloud, "aget_image_thumbnail", fake_aget)
-
-        url = "H1phone_sync/2024/05/24-05-18%2013-50-28%209143.jpg"
-        r1 = client.get("/nextcloud/thumbnail_img", params={"url": url})
-        assert r1.status_code == 200
-        assert r1.content == image_bytes
-        assert r1.headers["content-type"] == "image/jpeg"
-        assert "etag" in r1.headers
-        assert "immutable" in r1.headers["cache-control"]
-        assert len(calls) == 1
-
-        # second request is served from the disk cache (no upstream call)
-        r2 = client.get("/nextcloud/thumbnail_img", params={"url": url})
-        assert r2.status_code == 200
-        assert len(calls) == 1
-
-        # conditional request gets 304
-        r3 = client.get(
-            "/nextcloud/thumbnail_img",
-            params={"url": url},
-            headers={"If-None-Match": r1.headers["etag"]},
+        real_thumbnail = immich.thumbnail
+        immich.thumbnail = lambda asset_id, size="thumbnail": calls.append(size) or real_thumbnail(
+            asset_id, size
         )
+
+        r1 = client.get(f"/photos/{asset.id}/thumbnail")
+        assert r1.status_code == 200
+        assert r1.content == real_thumbnail(asset.id)
+        assert r1.headers["content-type"] == "image/webp"
+        assert "immutable" in r1.headers["cache-control"]
+        assert calls == ["thumbnail"]
+
+        # served from the disk cache
+        r2 = client.get(f"/photos/{asset.id}/thumbnail")
+        assert (r2.status_code, r2.content) == (200, r1.content)
+        assert r2.headers["etag"] == r1.headers["etag"]
+        assert calls == ["thumbnail"]
+
+        r3 = client.get(f"/photos/{asset.id}/thumbnail", headers={"If-None-Match": r1.headers["etag"]})
         assert r3.status_code == 304
-        assert len(calls) == 1
+        assert calls == ["thumbnail"]
+
+    def test_a_photo_without_a_thumbnail_is_404_and_not_cached(
+        self, client: TestClient, immich, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("MYDIARY_CACHE_DIR", str(tmp_path))
+        assert client.get(f"/photos/{MISSING_ASSET}/thumbnail").status_code == 404
+        asset = immich.add()
+        immich.no_previews.add(asset.id)
+        assert client.get(f"/photos/{asset.id}/thumbnail").status_code == 404
+        immich.no_previews.clear()
+        assert client.get(f"/photos/{asset.id}/thumbnail").status_code == 200
+
+    def test_syncing_adds_and_removes_photos_by_asset_id(
+        self, session: Session, client: TestClient, immich, joplin
+    ):
+        one = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
+        two = immich.add(local_capture_time=datetime(2024, 5, 18, 8)).id
+        note_id = joplin.add_note("2024-05-18", "## Words\n\nhi\n\n## Images\n")
+
+        job = sync(client, note_id, [one, two], dt="2024-05-18")
+        assert job["status"] == "succeeded"
+        assert job["added"] == [one, two]
+        # in the note by Capture Time
+        refs = [img["immich_asset_id"] for img in client.get(f"/joplin/get_note_images/{note_id}").json()]
+        assert refs == [two, one]
+        assert session.get(JoplinNote, note_id).has_images is True
+
+        job = sync(client, note_id, [two])
+        assert job["removed"] == [one]
+        (row,) = client.get(f"/joplin/get_note_images/{note_id}").json()
+        assert (row["immich_asset_id"], row["kind"]) == (two, "iphone")
+
+    def test_a_photo_that_can_t_be_added_is_reported_with_the_rest_added(
+        self, client: TestClient, immich, joplin
+    ):
+        photo = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+
+        job = sync(client, note_id, [MISSING_ASSET, photo])
+
+        assert job["status"] == "partly-failed"
+        assert job["added"] == [photo]
+        assert failed_photos(job) == [{"asset_id": MISSING_ASSET, "reason": "Immich doesn't have it"}]
+
+    def test_syncing_into_a_non_diary_note_fails(self, client: TestClient, immich, joplin):
+        not_diary = joplin.create_note("Shopping list", "## Images\n", joplin.get_or_create_year_folder(2024))
+        asset = immich.add()
+        job = sync(client, not_diary, [asset.id])
+        assert job["status"] == "failed"
+        assert job["error"]
+
+    def test_storing_an_upload_keeps_it_in_immich_for_its_diary_day(
+        self, client: TestClient, immich
+    ):
+        from tests.fake_immich import generated_image
+
+        r = client.post(
+            "/photos/uploads",
+            params={"dt": "2024-05-18"},
+            files={"file": ("from a friend.jpg", generated_image(), "image/jpeg")},
+            # File.lastModified, in ms: made up
+            data={"last_modified": "981173106000"},
+        )
+
+        assert r.status_code == 200, r.text
+        row = r.json()
+        (asset_id,) = immich.uploads
+        assert immich.originals[asset_id] == generated_image()
+        assert immich.get_asset(asset_id).captured_at == datetime(2001, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+        assert (row["immich_asset_id"], row["kind"], row["diary_date"]) == (asset_id, "upload", "2024-05-18")
+        assert (row["joplin_resource_id"], row["hash"]) == (None, None)
+        assert row["name"] == "from a friend"
+        # listed in the day's Uploads tab
+        listed = client.get("/images/uploads/2024-05-18").json()
+        assert [x["immich_asset_id"] for x in listed] == [asset_id]
+
+    @staticmethod
+    def _store(client: TestClient, data: bytes, dt: str = "2024-05-18", name: str = "a.jpg"):
+        return client.post("/photos/uploads", params={"dt": dt}, files={"file": (name, data, "image/jpeg")})
+
+    def test_the_uploads_album_is_created_on_first_use_and_reused_after(
+        self, client: TestClient, immich
+    ):
+        from tests.fake_immich import generated_image
+
+        a = self._store(client, generated_image(colour=(1, 2, 3))).json()["immich_asset_id"]
+        assert immich.albums == {UPLOADS_ALBUM: [a]}
+
+        b = self._store(client, generated_image(colour=(4, 5, 6))).json()["immich_asset_id"]
+        assert immich.albums == {UPLOADS_ALBUM: [a, b]}
+
+    def test_a_key_that_cannot_upload_gets_a_clear_error_and_stores_nothing(
+        self, client: TestClient, immich
+    ):
+        from tests.fake_immich import generated_image
+
+        immich.read_only = True
+
+        r = self._store(client, generated_image())
+
+        assert r.status_code == 403
+        assert "can't store uploads" in r.json()["detail"]
+        assert "asset.upload" in r.json()["detail"]
+        assert immich.uploads == []
+        assert client.get("/images/uploads/2024-05-18").json() == []
+
+    def test_an_upload_that_fails_to_go_into_the_note_stays_in_the_uploads_tab(
+        self, client: TestClient, immich, joplin, monkeypatch
+    ):
+        from tests.fake_immich import generated_image
+
+        monkeypatch.setattr("mydiary.immich_photos.time.sleep", lambda s: None)
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+        asset_id = self._store(client, generated_image()).json()["immich_asset_id"]
+        # Immich never makes its preview, so it can't be shrunk for the note
+        immich.no_previews.add(asset_id)
+
+        job = sync(client, note_id, [asset_id], dt="2024-05-18", keep_existing=True)
+
+        assert job["status"] == "failed"
+        assert failed_photos(job) == [{"asset_id": asset_id, "reason": "Immich hasn't made its preview yet"}]
+        (row,) = client.get("/images/uploads/2024-05-18").json()
+        assert (row["immich_asset_id"], row["joplin_resource_id"]) == (asset_id, None)
+        assert asset_id in immich.albums[UPLOADS_ALBUM]
+
+    def test_a_new_upload_goes_into_the_note_once_immich_has_its_preview(
+        self, client: TestClient, immich, joplin, monkeypatch
+    ):
+        from tests.fake_immich import generated_image
+
+        waits = []
+        monkeypatch.setattr("mydiary.immich_photos.time.sleep", waits.append)
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+        asset_id = self._store(client, generated_image()).json()["immich_asset_id"]
+        # Immich makes the preview a few seconds after the file is stored
+        immich.previews_pending[asset_id] = 2
+
+        job = sync(client, note_id, [asset_id], dt="2024-05-18", keep_existing=True)
+
+        assert job["status"] == "succeeded", job
+        assert job["added"] == [asset_id]
+        assert len(waits) == 2
+
+    def test_uploads_are_added_to_the_note_alongside_its_photos(
+        self, client: TestClient, immich, joplin
+    ):
+        from tests.fake_immich import generated_image
+
+        photo = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+        sync(client, note_id, [photo], dt="2024-05-18")
+        upload = self._store(client, generated_image()).json()["immich_asset_id"]
+
+        job = sync(client, note_id, [upload], dt="2024-05-18", keep_existing=True)
+
+        assert job["status"] == "succeeded"
+        rows = client.get(f"/joplin/get_note_images/{note_id}").json()
+        assert [row["immich_asset_id"] for row in rows] == [photo, upload]
+
+    def test_storing_the_same_file_again_gives_back_its_upload(
+        self, client: TestClient, immich
+    ):
+        from tests.fake_immich import generated_image
+
+        first = self._store(client, generated_image())
+        again = self._store(client, generated_image(), dt="2024-05-19")
+
+        assert again.status_code == 200
+        assert again.json()["id"] == first.json()["id"]
+        # it stays an Upload of the day it was first stored to
+        assert again.json()["diary_date"] == "2024-05-18"
+
+    def test_an_upload_whose_album_step_fails_is_kept_and_a_retry_files_it(
+        self, client: TestClient, immich, monkeypatch
+    ):
+        from mydiary.immich_port import ImmichError
+        from tests.fake_immich import generated_image
+
+        real_add = immich.add_to_album
+
+        def unavailable(*args):
+            raise ImmichError("PUT /albums: 500")
+
+        monkeypatch.setattr(immich, "add_to_album", unavailable)
+        assert self._store(client, generated_image()).status_code == 502
+        (row,) = client.get("/images/uploads/2024-05-18").json()
+
+        monkeypatch.setattr(immich, "add_to_album", real_add)
+        again = self._store(client, generated_image())
+        assert again.json()["id"] == row["id"]
+        assert immich.albums == {UPLOADS_ALBUM: [row["immich_asset_id"]]}
+
+    def test_storing_a_file_immich_has_as_another_photo_is_a_conflict(
+        self, session: Session, client: TestClient, immich, joplin
+    ):
+        from tests.fake_immich import generated_image
+
+        # Immich already holds these bytes as an iPhone Photo that a note shows
+        photo = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
+        immich.originals[photo] = generated_image()
+        note_id = joplin.add_note("2024-05-18", "## Images\n")
+        sync(client, note_id, [photo], dt="2024-05-18")
+
+        r = self._store(client, generated_image())
+
+        assert r.status_code == 409
+        assert "iphone" in r.json()["detail"].lower()
+        assert client.get("/images/uploads/2024-05-18").json() == []
+        assert UPLOADS_ALBUM not in immich.albums
+
+    def test_the_nextcloud_photo_routes_are_gone(self, client: TestClient):
+        paths = {route.path for route in app.routes}
+        assert not {"/nextcloud/thumbnails/{dt}", "/nextcloud/thumbnail_img", "/images/upload/{note_id}"} & paths
 
 
 class TestIPhoneCaptureTimes:
@@ -1258,131 +1617,193 @@ class TestIPhoneCaptureTimes:
     def _token(self, monkeypatch):
         monkeypatch.setenv("MYDIARY_API_TOKEN", self.TOKEN)
 
+    @pytest.fixture
+    def immich(self, client: TestClient):
+        from mydiary.api import get_immich
+        from tests.fake_immich import FakeImmich
+
+        immich = FakeImmich()
+        app.dependency_overrides[get_immich] = lambda: immich
+        return immich
+
     @property
     def auth(self):
         return {"X-API-Key": self.TOKEN}
 
     @staticmethod
-    def _img(session: Session, path, created_at, resource_id="res1", **kw):
+    def _img(
+        session: Session,
+        name,
+        created_at,
+        resource_id="res1",
+        kind=PhotoKind.IPHONE,
+        asset_id=None,
+    ):
         img = MyDiaryImage(
-            hash=f"h{created_at}",
-            nextcloud_path=path,
+            hash=f"h{created_at}{name}",
+            name=name,
+            immich_asset_id=asset_id or f"asset-{name}",
+            kind=kind,
             created_at=pendulum.parse(created_at).naive(),
             thumbnail_size=1234,
             joplin_resource_id=resource_id,
-            **kw,
         )
         session.add(img)
         session.commit()
         return img
 
-    def test_requires_api_key(self, client: TestClient):
+    def _get(self, client: TestClient, **params):
+        r = client.get(
+            "/images/iphone_captures",
+            params={"since": "2026-07-01", **params},
+            headers=self.auth,
+        )
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def test_requires_api_key(self, client: TestClient, immich):
         assert client.get("/images/iphone_captures").status_code == 401
         r = client.get(
             "/images/iphone_captures", headers={"X-API-Key": "wrong"}
         )
         assert r.status_code == 401
+        r = client.get(
+            "/images/iphone_captures",
+            params={"offset": "+09:00"},
+            headers={"X-API-Key": "wrong"},
+        )
+        assert r.status_code == 401
 
-    def test_unset_token_fails_closed(self, client: TestClient, monkeypatch):
+    def test_unset_token_fails_closed(self, client: TestClient, monkeypatch, immich):
         # a missing MYDIARY_API_TOKEN must deny, not allow
         monkeypatch.delenv("MYDIARY_API_TOKEN", raising=False)
         r = client.get("/images/iphone_captures", headers={"X-API-Key": ""})
         assert r.status_code == 401
 
-    def test_capture_local_preserves_filename_wall_clock(
-        self, session: Session, client: TestClient
+    def test_response_shape(self, session: Session, client: TestClient, immich):
+        self._img(session, "26-07-28 09-56-03 0045", "2026-07-28T09:56:03", asset_id="a-1")
+        assert self._get(client) == [
+            {"capture_local": "2026-07-28T09:56:03", "img_number": "0045", "asset_id": "a-1"}
+        ]
+
+    def test_capture_local_is_naive_to_the_second(
+        self, session: Session, client: TestClient, immich
     ):
         """The format is a contract with the Shortcut: naive, to the second.
 
-        No UTC conversion, no offset, and no microseconds -- created_at's
-        microseconds hold the camera counter, not sub-second precision.
+        No offset and no microseconds, with or without `offset`.
         """
-        self._img(
-            session,
-            "H1phone_sync/2026/07/26-07-28%2009-56-03%200045.jpg",
-            "2026-07-28T09:56:03.004500",
+        self._img(session, "26-07-28 09-56-03 0045", "2026-07-28T09:56:03.004500", asset_id="a-1")
+        immich.add(
+            id="a-1",
+            local_capture_time=datetime(2026, 7, 28, 9, 56, 3, 4500),
+            captured_at=datetime(2026, 7, 28, 13, 56, 3, 4500, tzinfo=timezone.utc),
         )
-        r = client.get(
-            "/images/iphone_captures",
-            params={"since": "2026-07-01"},
-            headers=self.auth,
-        )
-        assert r.status_code == 200
-        assert r.json()[0]["capture_local"] == "2026-07-28T09:56:03"
+        assert self._get(client)[0]["capture_local"] == "2026-07-28T09:56:03"
+        assert self._get(client, offset="-04:00")[0]["capture_local"] == "2026-07-28T09:56:03"
 
-    def test_shortcut_contains_match_works(self, session: Session, client: TestClient):
+    def test_shortcut_contains_match_works(self, session: Session, client: TestClient, immich):
         """Regression guard for the actual matching mechanism.
 
         Shortcuts formats a photo's date as ISO 8601 with an offset; the
         Shortcut then tests `contains` against capture_local. Verified on
         device 2026-08-09 with exactly these two strings.
         """
-        self._img(
-            session,
-            "H1phone_sync/2026/07/26-07-28%2009-56-03%200045.jpg",
-            "2026-07-28T09:56:03.004500",
-        )
-        r = client.get(
-            "/images/iphone_captures",
-            params={"since": "2026-07-01"},
-            headers=self.auth,
-        )
+        self._img(session, "26-07-28 09-56-03 0045", "2026-07-28T09:56:03")
         shortcuts_iso = "2026-07-28T09:56:03-04:00"
-        assert r.json()[0]["capture_local"] in shortcuts_iso
+        assert self._get(client)[0]["capture_local"] in shortcuts_iso
 
-    def test_excludes_uploads_and_unsynced(self, session: Session, client: TestClient):
-        self._img(
-            session, "H1phone_sync/2026/07/26-07-10%2010-00-00%200001.jpg",
-            "2026-07-10T10:00:00",
+    def test_photo_taken_in_another_timezone(self, session: Session, client: TestClient, immich):
+        """Taken at 09:00 in UTC+9, viewed on a phone back at UTC-4: Shortcuts
+        shows `Date Created` as 20:00 the evening before."""
+        self._img(session, "IMG_0101", "2026-07-20T09:00:00", asset_id="a-away")
+        immich.add(
+            id="a-away",
+            original_filename="IMG_0101.HEIC",
+            local_capture_time=datetime(2026, 7, 20, 9, 0, 0),
+            captured_at=datetime(2026, 7, 20, 0, 0, 0, tzinfo=timezone.utc),
         )
-        # manual upload -- may not exist in the phone's library at all
-        self._img(
-            session, "mydiary_uploads/2026/07/scan.jpg", "2026-07-11T10:00:00",
+        # without offset: the stored Capture Time, in the capture timezone
+        assert self._get(client)[0]["capture_local"] == "2026-07-20T09:00:00"
+        assert self._get(client, offset="-04:00")[0]["capture_local"] == "2026-07-19T20:00:00"
+        # still on the trip: the phone's offset is the capture timezone's
+        assert self._get(client, offset="+09:00")[0]["capture_local"] == "2026-07-20T09:00:00"
+
+    @pytest.mark.parametrize(
+        "offset", ["-04:00", "-0400", "-04", " 05:30", "+05:30", "Z", "+00:00"]
+    )
+    def test_offset_spellings(self, session: Session, client: TestClient, immich, offset):
+        self._img(session, "IMG_0102", "2026-07-20T12:00:00", asset_id="a-1")
+        immich.add(
+            id="a-1",
+            local_capture_time=datetime(2026, 7, 20, 12, 0, 0),
+            captured_at=datetime(2026, 7, 20, 12, 0, 0, tzinfo=timezone.utc),
         )
+        expected = {
+            "-04:00": "08:00:00", "-0400": "08:00:00", "-04": "08:00:00",
+            # an unescaped "+" arrives as a space
+            " 05:30": "17:30:00", "+05:30": "17:30:00",
+            "Z": "12:00:00", "+00:00": "12:00:00",
+        }[offset]
+        assert self._get(client, offset=offset)[0]["capture_local"] == f"2026-07-20T{expected}"
+
+    def test_timezone_name_follows_dst(self, session: Session, client: TestClient, immich):
+        """A fixed offset is right only on one side of a DST switch; a zone
+        name renders each photo the way Shortcuts does, with that date's
+        rules. Paris is UTC+1 in winter and UTC+2 in summer."""
+        for name, when in [("IMG_0201", datetime(2026, 1, 10, 12)), ("IMG_0202", datetime(2026, 7, 10, 12))]:
+            self._img(session, name, when.isoformat(), asset_id=name)
+            immich.add(id=name, local_capture_time=when, captured_at=when.replace(tzinfo=timezone.utc))
+        times = [i["capture_local"] for i in self._get(client, since="2026-01-01", offset="Europe/Paris")]
+        assert times == ["2026-01-10T13:00:00", "2026-07-10T14:00:00"]
+        fixed = [i["capture_local"] for i in self._get(client, since="2026-01-01", offset="+01:00")]
+        assert fixed == ["2026-01-10T13:00:00", "2026-07-10T13:00:00"]
+
+    @pytest.mark.parametrize(
+        "offset", ["", "9", "+9:00", "+15:00", "+05:75", "EST", "+09:00:00", "Not/AZone"]
+    )
+    def test_bad_offset_is_422(self, session: Session, client: TestClient, immich, offset):
+        r = client.get(
+            "/images/iphone_captures", params={"offset": offset}, headers=self.auth
+        )
+        assert r.status_code == 422
+
+    def test_offset_falls_back_when_immich_lost_the_asset(
+        self, session: Session, client: TestClient, immich
+    ):
+        self._img(session, "IMG_0103", "2026-07-20T09:00:00", asset_id="a-gone")
+        assert self._get(client, offset="-04:00")[0]["capture_local"] == "2026-07-20T09:00:00"
+
+    def test_without_offset_immich_is_not_asked(
+        self, session: Session, client: TestClient, immich
+    ):
+        self._img(session, "IMG_0104", "2026-07-20T09:00:00")
+        self._get(client)
+        assert immich.list_calls == 0
+
+    def test_excludes_other_kinds_and_unsynced(
+        self, session: Session, client: TestClient, immich
+    ):
+        self._img(session, "26-07-10 10-00-00 0001", "2026-07-10T10:00:00", asset_id="a-iphone")
+        # Uploads and Library Photos may not exist in the phone's library at all
+        self._img(session, "scan", "2026-07-11T10:00:00", kind=PhotoKind.UPLOAD)
+        self._img(session, "DSC_0002", "2026-07-11T11:00:00", kind=PhotoKind.LIBRARY)
         # not currently in a note
-        self._img(
-            session, "H1phone_sync/2026/07/26-07-12%2010-00-00%200003.jpg",
-            "2026-07-12T10:00:00", resource_id=None,
-        )
-        r = client.get(
-            "/images/iphone_captures",
-            params={"since": "2026-07-01"},
-            headers=self.auth,
-        )
-        paths = [i["nextcloud_path"] for i in r.json()]
-        assert paths == ["H1phone_sync/2026/07/26-07-10%2010-00-00%200001.jpg"]
+        self._img(session, "26-07-12 10-00-00 0003", "2026-07-12T10:00:00", resource_id=None)
+        assert [i["asset_id"] for i in self._get(client)] == ["a-iphone"]
 
-    def test_since_filters_and_orders(self, session: Session, client: TestClient):
-        for day, n in [("05", "0001"), ("10", "0002"), ("20", "0003")]:
-            self._img(
-                session,
-                f"H1phone_sync/2026/07/26-07-{day}%2010-00-00%20{n}.jpg",
-                f"2026-07-{day}T10:00:00",
-            )
-        r = client.get(
-            "/images/iphone_captures",
-            params={"since": "2026-07-10"},
-            headers=self.auth,
-        )
-        times = [i["capture_local"] for i in r.json()]
+    def test_since_filters_and_orders(self, session: Session, client: TestClient, immich):
+        for day, n in [("20", "0003"), ("05", "0001"), ("10", "0002")]:
+            self._img(session, f"26-07-{day} 10-00-00 {n}", f"2026-07-{day}T10:00:00")
+        times = [i["capture_local"] for i in self._get(client, since="2026-07-10")]
         assert times == ["2026-07-10T10:00:00", "2026-07-20T10:00:00"]
 
-    def test_img_number(self, session: Session, client: TestClient):
-        self._img(
-            session, "H1phone_sync/2026/07/26-07-15%2018-33-23%204230.jpg",
-            "2026-07-15T18:33:23.423000",
-        )
+    def test_img_number(self, session: Session, client: TestClient, immich):
+        self._img(session, "26-07-15 18-33-23 4230", "2026-07-15T18:33:23")
+        self._img(session, "IMG_0077", "2026-07-15T19:00:00")
         # the "zed_" style filename really occurs; must be null, not "0000"
-        self._img(
-            session, "H1phone_sync/2026/07/26-07-16%2011-38-04%20zed_.jpg",
-            "2026-07-16T11:38:04",
-        )
-        r = client.get(
-            "/images/iphone_captures",
-            params={"since": "2026-07-01"},
-            headers=self.auth,
-        )
-        assert [i["img_number"] for i in r.json()] == ["4230", None]
+        self._img(session, "26-07-16 11-38-04 zed_", "2026-07-16T11:38:04")
+        assert [i["img_number"] for i in self._get(client)] == ["4230", "0077", None]
 
 
 class TestTags:
@@ -1529,78 +1950,6 @@ class TestTags:
             # the mirror was refreshed too
             assert session.get(JoplinNote, note_id).has_words is True
             assert client.post("/tags/sync", params={"dt": "2026-01-01"}).json()["notes_checked"] == 0
-        finally:
-            app.dependency_overrides.pop(get_joplin_port, None)
-
-    def test_sync_note_images(self, session: Session, client: TestClient, monkeypatch):
-        import mydiary.api as api_module
-        from mydiary.api import get_joplin_port
-        from tests.in_memory_joplin import InMemoryJoplin
-        from tests.test_image_sync import FakeNextcloud, IPHONE_PATH_1
-
-        monkeypatch.setattr(api_module, "MyDiaryNextcloud", FakeNextcloud)
-        joplin = InMemoryJoplin()
-        note_id = joplin.add_note("2024-05-18", "## Words\n\nhi\n\n## Images\n")
-        folder_id = joplin.get_or_create_year_folder(2024)
-        not_diary = joplin.create_note("Shopping list", "## Images\n", folder_id)
-        app.dependency_overrides[get_joplin_port] = lambda: joplin
-        try:
-            r = client.post(f"/images/sync_note/{note_id}", json=[IPHONE_PATH_1])
-            assert r.status_code == 200
-            assert r.json()["added"] == [IPHONE_PATH_1]
-            assert session.get(JoplinNote, note_id).has_images is True
-            r = client.post(f"/images/sync_note/{not_diary}", json=[IPHONE_PATH_1])
-            assert r.status_code == 404
-        finally:
-            app.dependency_overrides.pop(get_joplin_port, None)
-
-    def test_upload_images_to_note(self, session: Session, client: TestClient, monkeypatch):
-        import mydiary.api as api_module
-        from mydiary.api import get_joplin_port
-        from tests.in_memory_joplin import InMemoryJoplin
-        from tests.test_image_sync import FakeNextcloud, small_jpeg
-
-        # a plain def, so waiting on the note lock runs in the threadpool, off the event loop
-        assert not inspect.iscoroutinefunction(api_module.upload_images_to_note)
-        taken = "mydiary_uploads/2024/05/beach%20day.jpg"
-        uploaded = {taken: b"an earlier upload"}
-
-        class UploadingNextcloud(FakeNextcloud):
-            def mkdirs(self, path):
-                pass
-
-            def file_exists(self, path):
-                return path in uploaded
-
-            def upload_file(self, path, data):
-                uploaded[path] = data
-
-            def get_image(self, path_to_file):
-                return uploaded[path_to_file]
-
-        monkeypatch.setattr(api_module, "MyDiaryNextcloud", UploadingNextcloud)
-        joplin = InMemoryJoplin()
-        note_id = joplin.add_note("2024-05-18", "## Words\n\nhi\n\n## Images\n")
-        app.dependency_overrides[get_joplin_port] = lambda: joplin
-        jpeg = small_jpeg("upload")
-        try:
-            r = client.post(
-                f"/images/upload/{note_id}",
-                params={"dt": "2024-05-18"},
-                files=[("files", ("beach day.jpg", jpeg, "image/jpeg"))],
-            )
-            assert r.status_code == 200
-            path = "mydiary_uploads/2024/05/beach%20day-1.jpg"
-            assert uploaded == {taken: b"an earlier upload", path: jpeg}
-            assert [img["nextcloud_path"] for img in r.json()] == [path]
-            assert session.get(JoplinNote, note_id).has_images is True
-            not_diary = joplin.create_note("Shopping list", "## Images\n", joplin.get_or_create_year_folder(2024))
-            r = client.post(
-                f"/images/upload/{not_diary}",
-                params={"dt": "2024-05-18"},
-                files=[("files", ("x.jpg", jpeg, "image/jpeg"))],
-            )
-            assert r.status_code == 404
         finally:
             app.dependency_overrides.pop(get_joplin_port, None)
 
