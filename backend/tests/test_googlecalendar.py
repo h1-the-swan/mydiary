@@ -35,7 +35,8 @@ def test_gcal_event(rootdir, db_session: Session):
     assert pendulum.instance(event.start).in_tz("America/Los_Angeles") == event.start
     assert pendulum.instance(event.end).in_tz("America/Los_Angeles") == event.end
 
-    mydiary_gcal = MyDiaryGCal()
+    # no service: saving needs none, and building one refreshes the real token
+    mydiary_gcal = MyDiaryGCal(init_service=False)
     mydiary_gcal.save_events_to_database([event], db_session)
     
     db_events = db_session.exec(select(GoogleCalendarEvent)).all()

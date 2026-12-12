@@ -659,6 +659,84 @@ class TestSpellingBee:
         assert response.status_code == 200
         assert session.get(SpellingBeeMiss, miss.id) is None
 
+    def test_delete_last_miss_drops_the_dates_letters(
+        self, session: Session, client: TestClient
+    ):
+        # letters left on an empty date would refuse the next add for that
+        # date, checked against a puzzle that no longer has any words
+        self._seed(session, "2026-08-07", ["CANDID", "CADDY"])
+        client.put(
+            "/spellingbee/puzzles/2026-08-07",
+            json={"center_letter": "C", "outer_letters": "ADINEY"},
+        )
+        first, second = session.exec(select(SpellingBeeMiss)).all()
+
+        client.delete(f"/spellingbee/misses/{first.id}")
+        assert session.get(SpellingBeePuzzle, date(2026, 8, 7)) is not None
+
+        client.delete(f"/spellingbee/misses/{second.id}")
+        session.expire_all()
+        assert session.get(SpellingBeePuzzle, date(2026, 8, 7)) is None
+
+    def test_moving_last_miss_off_a_date_drops_its_letters(
+        self, session: Session, client: TestClient
+    ):
+        self._seed(session, "2026-08-07", ["CANDID"])
+        client.put(
+            "/spellingbee/puzzles/2026-08-07",
+            json={"center_letter": "C", "outer_letters": "ADINEY"},
+        )
+        miss = session.exec(select(SpellingBeeMiss)).one()
+
+        client.patch(f"/spellingbee/misses/{miss.id}", json={"word": "CADDY"})
+        assert session.get(SpellingBeePuzzle, date(2026, 8, 7)) is not None
+
+        client.patch(
+            f"/spellingbee/misses/{miss.id}", json={"puzzle_date": "2026-08-08"}
+        )
+        session.expire_all()
+        assert session.get(SpellingBeePuzzle, date(2026, 8, 7)) is None
+
+    def test_bulk_delete_misses(self, session: Session, client: TestClient):
+        # a whole day filed under the wrong date comes off in one go, and the
+        # same word on another day stays
+        self._seed(session, "2026-08-07", ["CANDID", "CADDY"])
+        self._seed(session, "2026-08-08", ["CANDID"])
+        client.put(
+            "/spellingbee/puzzles/2026-08-07",
+            json={"center_letter": "C", "outer_letters": "ADINEY"},
+        )
+        wrong_day = session.exec(
+            select(SpellingBeeMiss.id).where(
+                SpellingBeeMiss.puzzle_date == date(2026, 8, 7)
+            )
+        ).all()
+
+        response = client.post(
+            "/spellingbee/misses/delete", json={"ids": list(wrong_day)}
+        )
+        assert response.status_code == 200
+        assert response.json() == {"deleted": 2}
+
+        session.expire_all()
+        left = session.exec(select(SpellingBeeMiss)).all()
+        assert [(m.puzzle_date, m.word) for m in left] == [
+            (date(2026, 8, 8), "CANDID")
+        ]
+        assert session.get(SpellingBeePuzzle, date(2026, 8, 7)) is None
+
+    def test_bulk_delete_with_an_unknown_id_deletes_nothing(
+        self, session: Session, client: TestClient
+    ):
+        self._seed(session, "2026-08-07", ["CANDID"])
+        miss = session.exec(select(SpellingBeeMiss)).one()
+        response = client.post(
+            "/spellingbee/misses/delete", json={"ids": [miss.id, 999]}
+        )
+        assert response.status_code == 404
+        session.expire_all()
+        assert session.get(SpellingBeeMiss, miss.id) is not None
+
     def test_delete_miss_missing(self, session: Session, client: TestClient):
         response = client.delete("/spellingbee/misses/999")
         assert response.status_code == 404
@@ -800,6 +878,46 @@ class TestSpellingBee:
         # the two puzzles are separated so the UI can show what went wrong
         assert len(data["groups"]) == 2
         assert {"ABROAD", "BAOBAB", "TABOO"} in [set(g) for g in data["groups"]]
+
+    def test_preview_counts_how_often_each_word_was_missed_on_other_dates(
+        self, session: Session, client: TestClient
+    ):
+        self._seed(session, "2026-08-01", ["CANDID", "CADDY"])
+        self._seed(session, "2026-08-04", ["CANDID"])
+        self._seed(session, "2026-08-07", ["CADDY"])
+        response = client.post(
+            "/spellingbee/misses/check",
+            json={"puzzle_date": "2026-08-07", "words": ["CANDID", "CADDY", "DYADIC"]},
+        )
+        # CADDY's miss on the date being entered is not counted
+        assert response.json()["missed_on_other_dates"] == {
+            "CANDID": 2,
+            "CADDY": 1,
+            "DYADIC": 0,
+        }
+
+    def test_preview_reports_the_most_any_word_has_been_missed(
+        self, session: Session, client: TestClient
+    ):
+        # the most-missed word needn't be one of the words being entered, and
+        # every date counts, the one being entered included
+        for dt in ["2026-08-01", "2026-08-04", "2026-08-07"]:
+            self._seed(session, dt, ["CADDY"])
+        self._seed(session, "2026-08-01", ["CANDID"])
+        response = client.post(
+            "/spellingbee/misses/check",
+            json={"puzzle_date": "2026-08-07", "words": ["CANDID"]},
+        )
+        assert response.json()["max_times_missed"] == 3
+
+    def test_preview_max_times_missed_is_zero_with_no_misses(
+        self, session: Session, client: TestClient
+    ):
+        response = client.post(
+            "/spellingbee/misses/check",
+            json={"puzzle_date": "2026-08-07", "words": ["CANDID"]},
+        )
+        assert response.json()["max_times_missed"] == 0
 
     def test_preview_writes_nothing(self, session: Session, client: TestClient):
         client.post(

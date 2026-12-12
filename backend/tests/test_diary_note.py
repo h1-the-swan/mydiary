@@ -26,7 +26,7 @@ from mydiary.models import (
     TagLink,
 )
 from mydiary.tags import set_target_tags, tags_for_target
-from tests.in_memory_joplin import InMemoryJoplin
+from tests.in_memory_joplin import InMemoryJoplin, StoredFolder
 
 DAY = "2026-09-13"
 WORDS = "# 2026-09-13\n\n## Words\n\nWalked #dog:Ruffles today.\n\n## Images\n\n"
@@ -95,6 +95,41 @@ class TestFind:
         note_id = joplin.add_note(DAY, WORDS)
         joplin.set_aside_conflict(note_id, WORDS)
         assert DiaryNote.find(joplin, date(2026, 9, 13)).id == note_id
+
+
+class TestGet:
+    """`get` takes an id from the caller, so it must refuse a note that
+    `find` would not return for its date."""
+
+    def test_a_note_in_the_notebooks_year_folder(self):
+        joplin = InMemoryJoplin()
+        note_id = joplin.add_note(DAY, WORDS)
+        diary_note = DiaryNote.get(joplin, note_id)
+        assert (diary_note.id, diary_note.date) == (note_id, date(2026, 9, 13))
+
+    def test_refuses_a_note_in_another_notebook(self):
+        joplin = InMemoryJoplin()
+        joplin.add_note(DAY, WORDS)
+        other_year = "f" * 32
+        joplin.folders[other_year] = StoredFolder(
+            id=other_year, title="2026", parent_id="e" * 32
+        )
+        stray_id = joplin.create_note(DAY, WORDS, other_year)
+        with pytest.raises(LookupError, match="not the Diary Note"):
+            DiaryNote.get(joplin, stray_id)
+
+    def test_refuses_a_dated_note_outside_the_year_folders(self):
+        joplin = InMemoryJoplin()
+        stray_id = joplin.create_note(DAY, WORDS, joplin.notebook_id)
+        with pytest.raises(LookupError, match="not the Diary Note"):
+            DiaryNote.get(joplin, stray_id)
+
+    def test_refuses_a_conflict_copy(self):
+        joplin = InMemoryJoplin()
+        note_id = joplin.add_note(DAY, WORDS)
+        copy_id = joplin.set_aside_conflict(note_id, WORDS)
+        with pytest.raises(LookupError, match="not the Diary Note"):
+            DiaryNote.get(joplin, copy_id)
 
 
 class TestRefreshMirror:

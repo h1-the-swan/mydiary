@@ -263,12 +263,23 @@ class DiaryNote:
     @classmethod
     def get(cls, joplin: JoplinPort, note_id: str) -> "DiaryNote":
         """The Diary Note with this id. `LookupError` if the note isn't
-        titled with a date; `JoplinError` if Joplin doesn't have it."""
+        titled with a date, or isn't the note `find` returns for that date
+        (filed outside the configured notebook's year folder, or a conflict
+        copy); `JoplinError` if Joplin doesn't have it.
+
+        The id comes from the caller, so the second check is what keeps an
+        id-addressed write inside the configured notebook: a stack pointed at
+        a scratch notebook can still be handed the id of a real note."""
         title = joplin.get_note(note_id).title
         try:
             dt = date.fromisoformat(title)
         except ValueError:
             raise LookupError(f"note {note_id} ({title!r}) is not a Diary Note")
+        if joplin.get_note_id_by_date(dt) != note_id:
+            raise LookupError(
+                f"note {note_id} ({title!r}) is not the Diary Note for {dt} "
+                "in the configured notebook"
+            )
         return cls(joplin=joplin, id=note_id, date=dt)
 
     @classmethod
