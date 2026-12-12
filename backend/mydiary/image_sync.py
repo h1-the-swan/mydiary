@@ -268,7 +268,8 @@ def sync_note_images(
       for re-selection via their diary_date. A row another note still shows
       is left as it is.
     - Resource ids in the note with no MyDiaryImage row (e.g. from the removed Google
-      Photos integration) are preserved in place and never touched.
+      Photos integration) are preserved in place and never touched, and so
+      are rows without an `immich_asset_id`, which the remap hasn't reached.
 
     With `keep_existing`, desired_ids are added to the photos the note
     already shows, and nothing is removed.
@@ -330,12 +331,15 @@ def _sync(
         # dedupe desired ids, preserving order
         desired = list(dict.fromkeys(desired_ids))
         to_add = [a for a in desired if a not in known_asset_to_id]
+        # a row without an asset id (one the remap hasn't reached) can't be
+        # desired, so like an unknown ref it stays where it is
         to_remove = {
             rid: img
             for rid, img in id_to_image.items()
             if img is not None
             and not keep_existing
-            and (not img.immich_asset_id or img.immich_asset_id not in desired)
+            and img.immich_asset_id
+            and img.immich_asset_id not in desired
         }
         if not to_add and not to_remove:
             return {
