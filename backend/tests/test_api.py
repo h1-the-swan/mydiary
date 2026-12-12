@@ -34,6 +34,9 @@ from tests.photo_job_helpers import failed_photos, sync
 from mydiary.immich_photos import UPLOADS_ALBUM
 from mydiary.photo_source import PhotoKind
 
+# a well-formed asset id that the fake Immich doesn't have
+MISSING_ASSET = "a5e70000-0000-4000-8000-0000000000ff"
+
 
 @pytest.fixture(name="session")
 def session_fixture():
@@ -1354,6 +1357,12 @@ class TestImages:
         # like an iPhone Photo's, its row goes: re-adding it recreates it
         assert session.exec(select(MyDiaryImage).where(MyDiaryImage.immich_asset_id == noon)).first() is None
 
+    def test_a_thumbnail_asset_id_that_isn_t_a_uuid_is_refused(self, client: TestClient, immich):
+        # an encoded "?" would otherwise end the Immich path, and the asset's
+        # metadata would come back as the thumbnail
+        asset = immich.add()
+        assert client.get(f"/photos/{asset.id}%3F/thumbnail").status_code == 422
+
     def test_photo_thumbnails_are_cached_and_304(
         self, client: TestClient, immich, tmp_path, monkeypatch
     ):
@@ -1386,7 +1395,7 @@ class TestImages:
         self, client: TestClient, immich, tmp_path, monkeypatch
     ):
         monkeypatch.setenv("MYDIARY_CACHE_DIR", str(tmp_path))
-        assert client.get("/photos/no-such-asset/thumbnail").status_code == 404
+        assert client.get(f"/photos/{MISSING_ASSET}/thumbnail").status_code == 404
         asset = immich.add()
         immich.no_previews.add(asset.id)
         assert client.get(f"/photos/{asset.id}/thumbnail").status_code == 404
@@ -1419,11 +1428,11 @@ class TestImages:
         photo = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
         note_id = joplin.add_note("2024-05-18", "## Images\n")
 
-        job = sync(client, note_id, ["no-such-asset", photo])
+        job = sync(client, note_id, [MISSING_ASSET, photo])
 
         assert job["status"] == "partly-failed"
         assert job["added"] == [photo]
-        assert failed_photos(job) == [{"asset_id": "no-such-asset", "reason": "Immich doesn't have it"}]
+        assert failed_photos(job) == [{"asset_id": MISSING_ASSET, "reason": "Immich doesn't have it"}]
 
     def test_syncing_into_a_non_diary_note_fails(self, client: TestClient, immich, joplin):
         not_diary = joplin.create_note("Shopping list", "## Images\n", joplin.get_or_create_year_folder(2024))
