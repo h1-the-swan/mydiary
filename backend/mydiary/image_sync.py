@@ -92,6 +92,13 @@ def _is_upload(img: MyDiaryImage) -> bool:
     return img.kind is PhotoKind.UPLOAD
 
 
+def _shown_elsewhere(img: MyDiaryImage, note_id: str) -> bool:
+    """Whether a note other than `note_id` links the row's resource."""
+    return img.joplin_resource_id is not None and any(
+        link.joplin_note_id != note_id for link in img.note_links
+    )
+
+
 def _capture_time(img: Optional[MyDiaryImage]) -> Optional[datetime]:
     """A note photo's Capture Time, from its row. Unknown refs and Uploads
     have none."""
@@ -252,12 +259,14 @@ def sync_note_images(
       Joplin, and recorded in the database with their kind and Capture Time.
       New iPhone photos are placed among the section's photos by Capture Time,
       and new uploads go at the end (see `place_by_capture_time`). Photos
-      already in the note keep their order.
+      already in the note keep their order. A photo another note already
+      shows gets that note's resource, and its row is left as it is.
     - Images in the note but not in desired_ids are removed from the section.
       Their Joplin resources are kept (see ADR 0003), so adding one back reuses
       the resource. iPhone and Library rows are deleted from the database;
       upload rows are kept (with joplin_resource_id nulled) so they remain available
-      for re-selection via their diary_date.
+      for re-selection via their diary_date. A row another note still shows
+      is left as it is.
     - Resource ids in the note with no MyDiaryImage row (e.g. from the removed Google
       Photos integration) are preserved in place and never touched.
 
@@ -357,6 +366,21 @@ def _sync(
             resolved, photo = outcome
             new_photos.append(resolved)
             report(photo_id, PhotoState.ADDING)
+            # reuse an existing row for this asset if one exists (e.g. a
+            # previously removed upload being re-selected, or a photo another
+            # day shows) instead of inserting a duplicate
+            existing_row = session.exec(
+                select(MyDiaryImage).where(MyDiaryImage.immich_asset_id == resolved.id)
+            ).first()
+            if existing_row is not None and _shown_elsewhere(existing_row, note_id):
+                # one row holds one resource id, so this note shows the other
+                # note's resource; a fresh one would have a different id
+                # whenever its bytes differ, and orphan the other note's ref
+                resource_id = existing_row.joplin_resource_id
+                added_images.append(existing_row)
+                new_resource_ids.append(resource_id)
+                report(photo_id, PhotoState.READY)
+                continue
             resource_id = edit.add_resource(photo.data, title=resolved.name)
             new_image = photo.image_row(
                 resource_id,
@@ -365,12 +389,6 @@ def _sync(
                 name=resolved.name,
                 created_at=resolved.capture_time,
             )
-            # reuse an existing row for this asset if one exists (e.g. a
-            # previously removed upload being re-selected, or a photo another
-            # day shows) instead of inserting a duplicate
-            existing_row = session.exec(
-                select(MyDiaryImage).where(MyDiaryImage.immich_asset_id == resolved.id)
-            ).first()
             if existing_row is not None:
                 existing_row.hash = new_image.hash
                 existing_row.thumbnail_size = new_image.thumbnail_size
@@ -411,13 +429,14 @@ def _sync(
         # the removed photos' Joplin resources stay (ADR 0003); only the rows
         # change
         for rid, img in to_remove.items():
+            if _shown_elsewhere(img, note_id):
+                # another day shows the same photo; deleting the row or
+                # clearing its resource id would turn its ref there into an
+                # unknown one
+                continue
             if _is_upload(img):
                 img.joplin_resource_id = None
                 session.add(img)
-                continue
-            if any(link.joplin_note_id != note_id for link in img.note_links):
-                # another day shows the same photo; deleting the row would
-                # turn its ref there into an unknown one
                 continue
             # its links go first, as they can't outlive the row
             for link in img.note_links:
