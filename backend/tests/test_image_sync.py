@@ -236,27 +236,35 @@ def test_pure_remove_iphone_row_deleted(db_session: Session, joplin, note_id, db
     assert links[0].mydiary_image_id == img2.id
 
 
-def test_removing_a_photo_another_day_shows_keeps_its_row(
-    db_session: Session, joplin, note_id, db_note
-):
-    res1 = joplin.create_resource(b"one")
-    other_id = joplin.add_note("2024-05-19", make_note_body(res1))
+def show_on_another_day(
+    db_session: Session, joplin: InMemoryJoplin, img: MyDiaryImage
+) -> str:
+    """Put the row's photo in a note for the next day, mirror and link
+    included, and return that note's id."""
+    body = make_note_body(img.joplin_resource_id)
+    other_id = joplin.add_note("2024-05-19", body)
     other = JoplinNote(
         id=other_id,
         parent_id="parent",
         title="2024-05-19",
-        body=make_note_body(res1),
+        body=body,
         created_time=pendulum.datetime(2024, 5, 19),
         updated_time=pendulum.datetime(2024, 5, 19),
     )
     db_session.add(other)
-    img = add_image_row(db_session, IPHONE_1, res1, link_to=db_note)
     db_session.add(
-        JoplinNoteImageLink(
-            note=other, mydiary_image=img, sequence_num=1, note_title=other.title
-        )
+        JoplinNoteImageLink(note=other, mydiary_image=img, sequence_num=1, note_title=other.title)
     )
     db_session.commit()
+    return other_id
+
+
+def test_removing_a_photo_another_day_shows_keeps_its_row(
+    db_session: Session, joplin, note_id, db_note
+):
+    res1 = joplin.create_resource(b"one")
+    img = add_image_row(db_session, IPHONE_1, res1, link_to=db_note)
+    other_id = show_on_another_day(db_session, joplin, img)
     joplin.edit_note(note_id, make_note_body(res1))
 
     result = sync(db_session, joplin, note_id, [])
@@ -269,6 +277,44 @@ def test_removing_a_photo_another_day_shows_keeps_its_row(
     assert [link.mydiary_image_id for link in get_links(db_session, other_id)] == [
         img.id
     ]
+
+
+def test_adding_a_photo_another_day_shows_reuses_its_resource(
+    db_session: Session, joplin, note_id, db_note
+):
+    # the other day's resource was shrunk from different bytes (a Nextcloud
+    # original), so a fresh one would get a new id and orphan the other ref
+    res1 = joplin.create_resource(b"from the archive original")
+    img = add_image_row(db_session, IPHONE_1, res1)
+    other_id = show_on_another_day(db_session, joplin, img)
+
+    result = sync(db_session, joplin, note_id, [IPHONE_1])
+    assert result["added"] == [IPHONE_1]
+    assert result["resource_ids"] == [res1]
+    db_session.refresh(img)
+    assert img.joplin_resource_id == res1
+    assert [link.mydiary_image_id for link in get_links(db_session, other_id)] == [img.id]
+    assert [link.mydiary_image_id for link in get_links(db_session, note_id)] == [img.id]
+
+
+def test_an_upload_another_day_shows_stays_there(
+    db_session: Session, joplin, note_id, db_note
+):
+    # Immich gives the same asset back when the same file is uploaded again
+    resup = joplin.create_resource(b"upload")
+    img = add_image_row(db_session, UPLOAD, resup, diary_date=date(2024, 5, 19))
+    other_id = show_on_another_day(db_session, joplin, img)
+
+    sync(db_session, joplin, note_id, [UPLOAD], diary_date=date(2024, 5, 18))
+    db_session.refresh(img)
+    assert img.joplin_resource_id == resup
+    assert img.diary_date == date(2024, 5, 19)
+
+    result = sync(db_session, joplin, note_id, [])
+    assert result["removed"] == [UPLOAD]
+    db_session.refresh(img)
+    assert img.joplin_resource_id == resup
+    assert [link.mydiary_image_id for link in get_links(db_session, other_id)] == [img.id]
 
 
 def test_removing_a_library_photo_deletes_its_row(db_session: Session, joplin, note_id, db_note):
