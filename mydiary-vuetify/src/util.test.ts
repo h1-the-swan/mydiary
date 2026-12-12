@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { AxiosError, AxiosHeaders } from 'axios'
-import { detailOf, fromDateStr, toDateStr } from './util'
+import { detailOf, fromDateStr, notAddedMessage, toDateStr } from './util'
 
 const originalTZ = process.env.TZ
 
@@ -82,5 +82,30 @@ describe('detailOf', () => {
 
     it('stringifies anything else', () => {
         expect(detailOf(new Error('boom'))).toBe('Error: boom')
+    })
+})
+
+describe('notAddedMessage', () => {
+    it('is empty when every photo was added', () => {
+        expect(notAddedMessage(undefined)).toBe('')
+        expect(notAddedMessage([])).toBe('')
+    })
+
+    it('counts the photos and gives each reason once', () => {
+        expect(
+            notAddedMessage([
+                { asset_id: 'a', reason: "Immich hasn't made its preview yet" },
+                { asset_id: 'b', reason: "Immich doesn't have it" },
+                { asset_id: 'c', reason: "Immich hasn't made its preview yet" },
+            ])
+        ).toBe(
+            "3 photos weren't added: Immich hasn't made its preview yet; Immich doesn't have it"
+        )
+    })
+
+    it('says photo for one', () => {
+        expect(notAddedMessage([{ asset_id: 'a', reason: 'boom' }])).toBe(
+            "1 photo wasn't added: boom"
+        )
     })
 })

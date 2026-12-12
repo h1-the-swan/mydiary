@@ -2,8 +2,11 @@
 
 import hashlib
 import io
+import random
+import threading
 from datetime import date, datetime
 from pathlib import Path
+from typing import List, Optional
 
 import pendulum
 import pytest
@@ -44,8 +47,32 @@ def small_jpeg(seed: str) -> bytes:
     return buf.getvalue()
 
 
-def seeded_immich() -> FakeImmich:
-    immich = FakeImmich()
+class FinishesInOrder(FakeImmich):
+    """Serves the previews of `order` only in that order, each one waiting
+    for those before it to be served. Fetched one at a time in any other
+    order, they would time out."""
+
+    def __init__(self, order: List[str]) -> None:
+        super().__init__()
+        self.order = list(order)
+        self.served: List[str] = []
+        self.turn = threading.Condition()
+
+    def preview(self, asset_id: str) -> bytes:
+        data = super().preview(asset_id)
+        if asset_id not in self.order:
+            return data
+        with self.turn:
+            mine = self.order.index(asset_id)
+            if not self.turn.wait_for(lambda: len(self.served) == mine, timeout=5):
+                raise TimeoutError(f"{asset_id} waited for its turn")
+            self.served.append(asset_id)
+            self.turn.notify_all()
+        return data
+
+
+def seeded_immich(immich: Optional[FakeImmich] = None) -> FakeImmich:
+    immich = immich or FakeImmich()
     for n, (asset_id, taken) in enumerate(TAKEN.items(), start=1):
         immich.add(id=asset_id, original_filename=f"IMG_000{n}.HEIC", local_capture_time=taken)
     immich.add(id=UPLOAD, original_filename="some upload.jpg", exif_make=None, exif_model=None)
@@ -349,6 +376,139 @@ def test_a_new_photo_goes_between_the_photos_taken_either_side(
     res2 = result["resource_ids"][1]
     assert result["resource_ids"] == [res1, res2, res3]
     assert make_note_body(res1, res2, res3) == joplin.notes[note_id].body
+
+
+def asset_ids_of(db_session: Session, resource_ids: List[str]) -> List[str]:
+    by_resource = {
+        img.joplin_resource_id: img.immich_asset_id
+        for img in db_session.exec(select(MyDiaryImage)).all()
+    }
+    return [by_resource[rid] for rid in resource_ids]
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_photos_are_placed_by_capture_time_whatever_order_they_finish_in(
+    db_session: Session, joplin, note_id, db_note, seed
+):
+    order = [IPHONE_1, IPHONE_2, IPHONE_3, UPLOAD]
+    random.Random(seed).shuffle(order)
+    immich = seeded_immich(FinishesInOrder(order))
+
+    result = sync(db_session, joplin, note_id, [UPLOAD, IPHONE_3, IPHONE_1, IPHONE_2], immich=immich)
+
+    assert immich.served == order
+    assert asset_ids_of(db_session, result["resource_ids"]) == [IPHONE_1, IPHONE_2, IPHONE_3, UPLOAD]
+    assert make_note_body(*result["resource_ids"]) == joplin.notes[note_id].body
+
+
+def test_a_photo_that_fails_to_fetch_is_left_out_and_the_rest_are_written(
+    db_session: Session, joplin, note_id, db_note
+):
+    immich = seeded_immich()
+    immich.no_previews.add(IPHONE_2)
+
+    result = sync(db_session, joplin, note_id, [IPHONE_1, IPHONE_2, IPHONE_3], immich=immich)
+
+    assert result["added"] == [IPHONE_1, IPHONE_3]
+    (failed,) = result["failed"]
+    assert failed["asset_id"] == IPHONE_2
+    assert failed["reason"] == "Immich hasn't made its preview yet"
+    assert asset_ids_of(db_session, result["resource_ids"]) == [IPHONE_1, IPHONE_3]
+    assert make_note_body(*result["resource_ids"]) == joplin.notes[note_id].body
+    # no resource for the failed one
+    assert sorted(joplin.resources) == sorted(result["resource_ids"])
+
+
+def test_a_photo_immich_doesnt_have_fails_on_its_own(
+    db_session: Session, joplin, note_id, db_note
+):
+    result = sync(db_session, joplin, note_id, [IPHONE_1, "no-such-asset"])
+    assert result["added"] == [IPHONE_1]
+    assert [f["asset_id"] for f in result["failed"]] == ["no-such-asset"]
+
+
+def test_when_every_photo_fails_the_note_is_left_alone(
+    db_session: Session, joplin, note_id, db_note
+):
+    immich = seeded_immich()
+    immich.no_previews.add(IPHONE_1)
+    result = sync(db_session, joplin, note_id, [IPHONE_1], immich=immich)
+    assert (result["added"], result["resource_ids"]) == ([], [])
+    assert [f["asset_id"] for f in result["failed"]] == [IPHONE_1]
+    assert joplin.updates == []
+    assert db_session.exec(select(MyDiaryImage)).all() == []
+
+
+class Progress:
+    """Collects (state, fraction) calls per asset id, and the reasons given
+    for failures; called from many threads."""
+
+    def __init__(self) -> None:
+        self.calls: List[tuple] = []
+        self.reasons: dict = {}
+
+    def __call__(self, asset_id: str, state: str, fraction: float, reason: Optional[str]) -> None:
+        self.calls.append((asset_id, state, fraction))
+        assert (reason is not None) == (state == "failed")
+        if reason is not None:
+            self.reasons[asset_id] = reason
+
+    def of(self, asset_id: str) -> List[tuple]:
+        return [(s, f) for a, s, f in self.calls if a == asset_id]
+
+
+ADDED = [
+    ("queued", 0.0),
+    ("fetching", 0.4),
+    ("shrinking", 0.8),
+    ("adding", 0.9),
+    ("ready", 0.95),
+    ("done", 1.0),
+]
+
+
+def test_the_progress_callback_sees_each_photo_s_states_in_order(
+    db_session: Session, joplin, note_id, db_note
+):
+    res3 = joplin.create_resource(b"three")
+    add_image_row(db_session, IPHONE_3, res3, link_to=db_note)
+    joplin.edit_note(note_id, make_note_body(res3))
+    immich = seeded_immich()
+    immich.no_previews.add(IPHONE_2)
+    progress = Progress()
+
+    sync(db_session, joplin, note_id, [IPHONE_1, IPHONE_2, UPLOAD], immich=immich, progress=progress)
+
+    assert progress.of(IPHONE_1) == ADDED
+    assert progress.of(UPLOAD) == ADDED
+    # a failed photo keeps the bar where it stopped
+    assert progress.of(IPHONE_2) == [("queued", 0.0), ("fetching", 0.4), ("failed", 0.4)]
+    assert progress.reasons == {IPHONE_2: "Immich hasn't made its preview yet"}
+    assert progress.of(IPHONE_3) == [("removing", 0.0), ("done", 1.0)]
+
+
+def test_a_clobbered_write_leaves_nothing_behind_and_fails_every_photo(
+    db_session: Session, joplin, note_id, db_note
+):
+    res3 = joplin.create_resource(b"three")
+    add_image_row(db_session, IPHONE_3, res3, link_to=db_note)
+    joplin.edit_note(note_id, make_note_body(res3))
+    joplin.clobber_next_update(note_id, make_note_body(res3))
+    joplin.clobber_next_update(note_id, make_note_body(res3))
+    progress = Progress()
+
+    with pytest.raises(NoteClobbered):
+        sync(db_session, joplin, note_id, [IPHONE_1, IPHONE_2], progress=progress)
+
+    assert progress.of(IPHONE_1)[-2:] == [("ready", 0.95), ("failed", 0.95)]
+    assert progress.of(IPHONE_2)[-2:] == [("ready", 0.95), ("failed", 0.95)]
+    assert progress.of(IPHONE_3) == [("removing", 0.0), ("failed", 0.0)]
+    assert set(progress.reasons) == {IPHONE_1, IPHONE_2, IPHONE_3}
+    assert all("Images" in reason for reason in progress.reasons.values())
+    # the rows are as they were; the new resources stay for a retry (ADR 0003)
+    db_session.expire_all()
+    assert [img.immich_asset_id for img in db_session.exec(select(MyDiaryImage)).all()] == [IPHONE_3]
+    assert joplin.notes[note_id].body == make_note_body(res3)
 
 
 def at(hour: int) -> pendulum.DateTime:
