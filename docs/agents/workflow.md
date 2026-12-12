@@ -178,6 +178,11 @@ tracker either. Leave the guard on, and work within it:
   `cp --update=none <job tmp>/backlog/*.md <primary>/.scratch/backlog/`.
 - Commits still need the user's approval, so a job that finishes while the
   user is away ends with the work staged and the message proposed.
+- The guard also refuses every git command aimed at the primary checkout,
+  and that includes commands the user runs with `!` in the same session.
+  Anything that has to happen there (merging into main, pushing main, a
+  Light-track branch, removing the job's own worktree) is handed to the user
+  as commands to run in their own terminal, outside Claude.
 
 ## Skills this doc overrides
 
