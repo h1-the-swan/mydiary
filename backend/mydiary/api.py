@@ -2023,41 +2023,6 @@ def _immich_photo_source(session: Session, immich: ImmichPort):
     return ImmichPhotoSource(immich, known_upload_ids(session), owner_id=immich.owner_id())
 
 
-@app.post(
-    "/images/sync_note/{note_id}",
-    operation_id="syncNoteImages",
-    response_model=dict,
-)
-def sync_note_images_route(
-    *,
-    session: Session = Depends(get_session),
-    note_id: str,
-    photos: List[str],
-    dt: Optional[str] = None,
-    keep_existing: bool = False,
-    joplin: JoplinPort = Depends(get_joplin_port),
-    immich: ImmichPort = Depends(get_immich),
-):
-    """Two-way sync: make the note's images section match `photos` (the full
-    desired list of Immich asset ids). With `keep_existing`, add `photos` to
-    the ones the note already shows instead, and remove nothing."""
-    from .image_sync import sync_note_images
-
-    try:
-        with _immich_errors():
-            return sync_note_images(
-                session=session,
-                joplin=joplin,
-                photo_source=_immich_photo_source(session, immich),
-                note_id=note_id,
-                desired_ids=photos,
-                diary_date=pendulum.parse(dt).date() if dt else None,
-                keep_existing=keep_existing,
-            )
-    except LookupError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-
-
 _photo_jobs = PhotoJobRegistry()
 
 
@@ -2092,9 +2057,16 @@ class PhotoProgressRead(SQLModel):
 class PhotoJobRead(SQLModel):
     id: str
     note_id: str
+    # the request that started it, for Retry
+    desired_ids: List[str]
+    keep_existing: bool
+    dt: Optional[str] = None
     status: str
     error: Optional[str] = None
     photos: List[PhotoProgressRead]
+    # filled in when the job finishes
+    added: List[str]
+    removed: List[str]
     started_at: str
     finished_at: Optional[str] = None
 
@@ -2114,9 +2086,9 @@ def start_photo_job(
     open_joplin: Callable[[], ContextManager[JoplinPort]] = Depends(get_job_joplin_factory),
     immich: ImmichPort = Depends(get_immich),
 ):
-    """Start adding (and removing) photos in the note, as `syncNoteImages`
-    does, on a thread of its own. Watch it with `photoJob` or its event
-    stream, `GET /photo_jobs/{job_id}/events`."""
+    """Make the note's images section show the photos in `body.photos`
+    (see `sync_note_images`), on a thread of its own. Watch it with
+    `photoJob` or its event stream, `GET /photo_jobs/{job_id}/events`."""
     from .image_sync import sync_note_images
 
     diary_date = pendulum.parse(body.dt).date() if body.dt else None

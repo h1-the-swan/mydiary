@@ -234,9 +234,14 @@ export interface PhotoProgressRead {
 export interface PhotoJobRead {
   id: string;
   note_id: string;
+  desired_ids: string[];
+  keep_existing: boolean;
+  dt?: string | null;
   status: string;
   error?: string | null;
   photos: PhotoProgressRead[];
+  added: string[];
+  removed: string[];
   started_at: string;
   finished_at?: string | null;
 }
@@ -767,13 +772,6 @@ dt: string;
 export type IphoneCaptureTimesParams = {
 since?: string | null;
 };
-
-export type SyncNoteImagesParams = {
-dt?: string | null;
-keep_existing?: boolean;
-};
-
-export type SyncNoteImages200 = { [key: string]: unknown };
 
 export type ActivePhotoJobParams = {
 note_id: string;
@@ -2074,41 +2072,9 @@ export const getIphoneCaptureTimesUrl = (params?: IphoneCaptureTimesParams,) => 
 }
 
 /**
- * Two-way sync: make the note's images section match `photos` (the full
- * desired list of Immich asset ids). With `keep_existing`, add `photos` to
- * the ones the note already shows instead, and remove nothing.
- * @summary Sync Note Images Route
- */
-export const syncNoteImages = (
-    noteId: string,
-    syncNoteImagesBody: string[],
-    params?: SyncNoteImagesParams, options?: AxiosRequestConfig
- ): Promise<AxiosResponse<SyncNoteImages200>> => {
-    return axios.post(
-      `/images/sync_note/${noteId}`,
-      syncNoteImagesBody,{
-    ...options,
-        params: {...params, ...options?.params},}
-    );
-  }
-export const getSyncNoteImagesUrl = (noteId: string,
-    params?: SyncNoteImagesParams,) => {
-
-  return axios.create({
-    baseURL: '',
-    params: null,
-  }).getUri({
-    url: `/images/sync_note/${noteId}`,
-    baseURL: '',
-    params,
-
-  });
-}
-
-/**
- * Start adding (and removing) photos in the note, as `syncNoteImages`
- * does, on a thread of its own. Watch it with `photoJob` or its event
- * stream, `GET /photo_jobs/{job_id}/events`.
+ * Make the note's images section show the photos in `body.photos`
+ * (see `sync_note_images`), on a thread of its own. Watch it with
+ * `photoJob` or its event stream, `GET /photo_jobs/{job_id}/events`.
  * @summary Start Photo Job
  */
 export const startPhotoJob = (
@@ -3281,7 +3247,6 @@ export type OwntracksMapToNoteResult = AxiosResponse<unknown>
 export type UploadedImagesForDayResult = AxiosResponse<MyDiaryImageRead[]>
 export type StoreUploadResult = AxiosResponse<MyDiaryImageRead>
 export type IphoneCaptureTimesResult = AxiosResponse<IPhoneCaptureRead[]>
-export type SyncNoteImagesResult = AxiosResponse<SyncNoteImages200>
 export type StartPhotoJobResult = AxiosResponse<PhotoJobRead>
 export type PhotoJobResult = AxiosResponse<PhotoJobRead>
 export type ActivePhotoJobResult = AxiosResponse<PhotoJobRead | null>

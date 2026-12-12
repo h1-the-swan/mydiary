@@ -1,3 +1,4 @@
+import contextlib
 import inspect
 import json
 from datetime import date, datetime, timezone
@@ -20,7 +21,16 @@ from mydiary.models import (
     SpellingBeeMiss,
     SpellingBeePuzzle,
 )
-from mydiary.api import app, get_mydiary_spotify_or_none, get_session
+from mydiary.api import (
+    app,
+    get_job_joplin_factory,
+    get_job_session_factory,
+    get_mydiary_spotify_or_none,
+    get_photo_jobs,
+    get_session,
+)
+from mydiary.photo_jobs import PhotoJobRegistry
+from tests.photo_job_helpers import failed_photos, sync
 from mydiary.immich_photos import UPLOADS_ALBUM
 
 
@@ -51,6 +61,11 @@ def client_fixture(session: Session):
     app.dependency_overrides[get_session] = get_session_override
     # PerformSong saves look up their track; never reach the real Spotify here
     app.dependency_overrides[get_mydiary_spotify_or_none] = lambda: None
+    # Photo Jobs use the test's session from their thread; the test waits
+    # for each job, so the two never use it at once
+    app.dependency_overrides[get_job_session_factory] = lambda: lambda: contextlib.nullcontext(session)
+    jobs = PhotoJobRegistry()
+    app.dependency_overrides[get_photo_jobs] = lambda: jobs
     client = TestClient(app)
     yield client
     app.dependency_overrides.clear()
@@ -1104,6 +1119,7 @@ class TestImages:
 
         joplin = InMemoryJoplin()
         app.dependency_overrides[get_joplin_port] = lambda: joplin
+        app.dependency_overrides[get_job_joplin_factory] = lambda: lambda: contextlib.nullcontext(joplin)
         return joplin
 
     def test_day_photos_are_the_iphone_and_library_photos_taken_in_the_day_s_timezone(
@@ -1186,7 +1202,7 @@ class TestImages:
 
         # an older note links the archive copy, so that's the one listed
         note_id = joplin.add_note("2001-02-03", "## Images\n")
-        assert client.post(f"/images/sync_note/{note_id}", json=[archive]).status_code == 200
+        assert sync(client, note_id, [archive])["status"] == "succeeded"
         assert listed() == [archive]
 
     def test_a_library_photo_goes_among_the_iphone_photos_by_capture_time(
@@ -1201,10 +1217,10 @@ class TestImages:
             exif_model="EOS",
         ).id
         note_id = joplin.add_note("2024-05-18", "## Images\n")
-        client.post(f"/images/sync_note/{note_id}", json=[morning, evening], params={"dt": "2024-05-18"})
+        sync(client, note_id, [morning, evening], dt="2024-05-18")
 
-        r = client.post(f"/images/sync_note/{note_id}", json=[morning, evening, noon], params={"dt": "2024-05-18"})
-        assert r.json()["added"] == [noon]
+        job = sync(client, note_id, [morning, evening, noon], dt="2024-05-18")
+        assert job["added"] == [noon]
         rows = client.get(f"/joplin/get_note_images/{note_id}").json()
         assert [(row["immich_asset_id"], row["kind"]) for row in rows] == [
             (morning, "iphone"),
@@ -1212,8 +1228,8 @@ class TestImages:
             (evening, "iphone"),
         ]
 
-        r = client.post(f"/images/sync_note/{note_id}", json=[morning, evening])
-        assert r.json()["removed"] == [noon]
+        job = sync(client, note_id, [morning, evening])
+        assert job["removed"] == [noon]
         rows = client.get(f"/joplin/get_note_images/{note_id}").json()
         assert [row["immich_asset_id"] for row in rows] == [morning, evening]
         # like an iPhone Photo's, its row goes: re-adding it recreates it
@@ -1265,16 +1281,16 @@ class TestImages:
         two = immich.add(local_capture_time=datetime(2024, 5, 18, 8)).id
         note_id = joplin.add_note("2024-05-18", "## Words\n\nhi\n\n## Images\n")
 
-        r = client.post(f"/images/sync_note/{note_id}", json=[one, two], params={"dt": "2024-05-18"})
-        assert r.status_code == 200
-        assert r.json()["added"] == [one, two]
+        job = sync(client, note_id, [one, two], dt="2024-05-18")
+        assert job["status"] == "succeeded"
+        assert job["added"] == [one, two]
         # in the note by Capture Time
         refs = [img["immich_asset_id"] for img in client.get(f"/joplin/get_note_images/{note_id}").json()]
         assert refs == [two, one]
         assert session.get(JoplinNote, note_id).has_images is True
 
-        r = client.post(f"/images/sync_note/{note_id}", json=[two])
-        assert r.json()["removed"] == [one]
+        job = sync(client, note_id, [two])
+        assert job["removed"] == [one]
         (row,) = client.get(f"/joplin/get_note_images/{note_id}").json()
         assert (row["immich_asset_id"], row["kind"]) == (two, "iphone")
 
@@ -1284,16 +1300,18 @@ class TestImages:
         photo = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
         note_id = joplin.add_note("2024-05-18", "## Images\n")
 
-        r = client.post(f"/images/sync_note/{note_id}", json=["no-such-asset", photo])
+        job = sync(client, note_id, ["no-such-asset", photo])
 
-        assert r.status_code == 200
-        assert r.json()["added"] == [photo]
-        assert r.json()["failed"] == [{"asset_id": "no-such-asset", "reason": "Immich doesn't have it"}]
+        assert job["status"] == "partly-failed"
+        assert job["added"] == [photo]
+        assert failed_photos(job) == [{"asset_id": "no-such-asset", "reason": "Immich doesn't have it"}]
 
-    def test_syncing_into_a_non_diary_note_is_404(self, client: TestClient, immich, joplin):
+    def test_syncing_into_a_non_diary_note_fails(self, client: TestClient, immich, joplin):
         not_diary = joplin.create_note("Shopping list", "## Images\n", joplin.get_or_create_year_folder(2024))
         asset = immich.add()
-        assert client.post(f"/images/sync_note/{not_diary}", json=[asset.id]).status_code == 404
+        job = sync(client, not_diary, [asset.id])
+        assert job["status"] == "failed"
+        assert job["error"]
 
     def test_storing_an_upload_keeps_it_in_immich_for_its_diary_day(
         self, client: TestClient, immich
@@ -1361,14 +1379,10 @@ class TestImages:
         # Immich never makes its preview, so it can't be shrunk for the note
         immich.no_previews.add(asset_id)
 
-        r = client.post(
-            f"/images/sync_note/{note_id}",
-            json=[asset_id],
-            params={"dt": "2024-05-18", "keep_existing": True},
-        )
+        job = sync(client, note_id, [asset_id], dt="2024-05-18", keep_existing=True)
 
-        assert r.status_code == 200
-        assert r.json()["failed"] == [{"asset_id": asset_id, "reason": "Immich hasn't made its preview yet"}]
+        assert job["status"] == "failed"
+        assert failed_photos(job) == [{"asset_id": asset_id, "reason": "Immich hasn't made its preview yet"}]
         (row,) = client.get("/images/uploads/2024-05-18").json()
         assert (row["immich_asset_id"], row["joplin_resource_id"]) == (asset_id, None)
         assert asset_id in immich.albums[UPLOADS_ALBUM]
@@ -1385,14 +1399,10 @@ class TestImages:
         # Immich makes the preview a few seconds after the file is stored
         immich.previews_pending[asset_id] = 2
 
-        r = client.post(
-            f"/images/sync_note/{note_id}",
-            json=[asset_id],
-            params={"dt": "2024-05-18", "keep_existing": True},
-        )
+        job = sync(client, note_id, [asset_id], dt="2024-05-18", keep_existing=True)
 
-        assert r.status_code == 200, r.text
-        assert r.json()["added"] == [asset_id]
+        assert job["status"] == "succeeded", job
+        assert job["added"] == [asset_id]
         assert len(waits) == 2
 
     def test_uploads_are_added_to_the_note_alongside_its_photos(
@@ -1402,16 +1412,12 @@ class TestImages:
 
         photo = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
         note_id = joplin.add_note("2024-05-18", "## Images\n")
-        client.post(f"/images/sync_note/{note_id}", json=[photo], params={"dt": "2024-05-18"})
+        sync(client, note_id, [photo], dt="2024-05-18")
         upload = self._store(client, generated_image()).json()["immich_asset_id"]
 
-        r = client.post(
-            f"/images/sync_note/{note_id}",
-            json=[upload],
-            params={"dt": "2024-05-18", "keep_existing": True},
-        )
+        job = sync(client, note_id, [upload], dt="2024-05-18", keep_existing=True)
 
-        assert r.status_code == 200
+        assert job["status"] == "succeeded"
         rows = client.get(f"/joplin/get_note_images/{note_id}").json()
         assert [row["immich_asset_id"] for row in rows] == [photo, upload]
 
@@ -1457,7 +1463,7 @@ class TestImages:
         photo = immich.add(local_capture_time=datetime(2024, 5, 18, 9)).id
         immich.originals[photo] = generated_image()
         note_id = joplin.add_note("2024-05-18", "## Images\n")
-        client.post(f"/images/sync_note/{note_id}", json=[photo], params={"dt": "2024-05-18"})
+        sync(client, note_id, [photo], dt="2024-05-18")
 
         r = self._store(client, generated_image())
 

@@ -69,6 +69,9 @@ class PhotoJob:
     started_at: pendulum.DateTime = field(default_factory=pendulum.now)
     finished_at: Optional[pendulum.DateTime] = None
     photos: Dict[str, PhotoProgress] = field(default_factory=dict)
+    # the asset ids the finished sync added to and removed from the note
+    added: List[str] = field(default_factory=list)
+    removed: List[str] = field(default_factory=list)
     # every photo change, in order; a stream reads from an index into it
     changes: List[PhotoProgress] = field(default_factory=list)
     _changed: threading.Condition = field(default_factory=threading.Condition, repr=False)
@@ -100,6 +103,9 @@ class PhotoJob:
                 self.status = JobStatus.PARTLY_FAILED if changed else JobStatus.FAILED
             else:
                 self.status = JobStatus.SUCCEEDED
+            if result:
+                self.added = list(result["added"])
+                self.removed = list(result["removed"])
             self.finished_at = pendulum.now()
             self._changed.notify_all()
 
@@ -107,9 +113,15 @@ class PhotoJob:
         return {
             "id": self.id,
             "note_id": self.note_id,
+            # what the job was asked for, so it can be run again
+            "desired_ids": list(self.desired_ids),
+            "keep_existing": self.keep_existing,
+            "dt": self.dt,
             "status": self.status.value,
             "error": self.error,
             "photos": [p.as_dict() for p in self.photos.values()],
+            "added": list(self.added),
+            "removed": list(self.removed),
             "started_at": self.started_at.isoformat(),
             "finished_at": self.finished_at.isoformat() if self.finished_at else None,
         }

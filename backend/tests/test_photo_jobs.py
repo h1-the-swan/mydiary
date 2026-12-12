@@ -23,6 +23,7 @@ from mydiary.image_sync import PhotoState
 from mydiary.models import MyDiaryImage
 from mydiary.photo_jobs import JobStatus, PhotoJob, PhotoJobRegistry
 from tests.fake_immich import FakeImmich
+from tests.photo_job_helpers import finished
 from tests.in_memory_joplin import InMemoryJoplin
 
 
@@ -95,17 +96,6 @@ def gate(immich):
     gate.set()
 
 
-def finished(client: TestClient, job_id: str, timeout: float = 10.0) -> dict:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        r = client.get(f"/photo_jobs/{job_id}")
-        assert r.status_code == 200
-        if r.json()["status"] != "running":
-            return r.json()
-        time.sleep(0.01)
-    raise AssertionError(f"photo job {job_id} didn't finish in {timeout} s")
-
-
 def photo(immich: FakeImmich, hour: int) -> str:
     return immich.add(local_capture_time=datetime(2024, 5, 18, hour)).id
 
@@ -136,6 +126,8 @@ def test_a_job_adds_the_photos_and_its_snapshot_shows_them_done(
     job = finished(client, r.json()["id"])
     assert job["status"] == "succeeded"
     assert job["error"] is None
+    assert (job["added"], job["removed"]) == ([one, two], [])
+    assert (job["desired_ids"], job["keep_existing"], job["dt"]) == ([one, two], False, "2024-05-18")
     assert [(p["asset_id"], p["state"], p["fraction"]) for p in job["photos"]] == [
         (one, "done", 1.0),
         (two, "done", 1.0),

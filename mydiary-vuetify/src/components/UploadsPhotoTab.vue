@@ -49,8 +49,8 @@
                     <v-progress-linear
                         v-else
                         class="thumb-bar"
-                        :model-value="tile.progress"
-                        :indeterminate="tile.state === 'adding'"
+                        location="bottom"
+                        :model-value="barFor(tile)"
                         color="primary"
                         height="6"
                         :aria-label="`Sending ${tile.name}`"
@@ -61,7 +61,10 @@
         <photo-grid
             :items="items"
             badge="uploaded"
+            :progress="photoJob.tiles.value"
+            :running="photoJob.running.value"
             @toggle="(item) => $emit('toggle', item)"
+            @retry="onRetry"
         />
         <p
             v-if="!items.length && !sending.length"
@@ -104,8 +107,13 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { storeUpload, syncNoteImages } from '@/api'
-import { NotAddedPhoto, detailOf, notAddedMessage } from '@/util'
+import { storeUpload } from '@/api'
+import { detailOf } from '@/util'
+import {
+    jobMessage,
+    PhotoJobHandle,
+    stageBar,
+} from '@/composables/usePhotoJob'
 import { IPhotoItem } from '@/composables/usePhotoSelection'
 import PhotoGrid from '@/components/PhotoGrid.vue'
 
@@ -117,9 +125,9 @@ interface ISendingTile {
     file: File
     name: string
     src: string // a local object URL, until the stored photo replaces it
-    progress: number // 0-100, from upload progress events
-    // adding: stored in Immich, waiting to go into the note; stored: done,
-    // shown until the Uploads list has it
+    sent: number // 0-1, from upload progress events
+    // adding: stored in Immich and going into the note through a Photo
+    // Job; stored: done, shown until the Uploads list has it
     state: 'queued' | 'sending' | 'adding' | 'stored' | 'failed'
     error: string
     assetId?: string
@@ -129,9 +137,12 @@ const props = defineProps<{
     dt: string
     joplinNoteId?: string
     items: IPhotoItem[]
+    // the note's Photo Jobs, shared with the other tabs
+    photoJob: PhotoJobHandle
 }>()
 const emit = defineEmits<{
     toggle: [item: IPhotoItem]
+    retry: []
     // files were stored, whether or not they made it into the note
     uploaded: []
 }>()
@@ -145,6 +156,21 @@ let nextKey = 0
 const noteExists = computed<boolean>(() => {
     return !!props.joplinNoteId && props.joplinNoteId !== 'does_not_exist'
 })
+
+// sending fills the bar's first 40%; then the Photo Job's stages take over
+function barFor(tile: ISendingTile): number {
+    const sent = stageBar('sending', tile.sent) ?? 0
+    const inJob = tile.assetId
+        ? props.photoJob.tiles.value[tile.assetId]?.bar
+        : undefined
+    return Math.max(sent, inJob ?? 0)
+}
+
+// the page retries the job; what this tab said about it is out of date
+function onRetry() {
+    uploadError.value = ''
+    emit('retry')
+}
 
 function dismiss(tile: ISendingTile) {
     URL.revokeObjectURL(tile.src)
@@ -161,12 +187,12 @@ async function send(tile: ISendingTile, dt: string) {
                 { dt },
                 {
                     onUploadProgress: (e) => {
-                        if (e.total) tile.progress = (100 * e.loaded) / e.total
+                        if (e.total) tile.sent = e.loaded / e.total
                     },
                 }
             )
         ).data
-        tile.progress = 100
+        tile.sent = 1
         tile.assetId = row.immich_asset_id ?? undefined
         tile.state = 'adding'
     } catch (e: any) {
@@ -191,7 +217,7 @@ async function onUpload() {
             file,
             name: file.name,
             src: URL.createObjectURL(file),
-            progress: 0,
+            sent: 0,
             state: 'queued',
             error: '',
         }
@@ -226,14 +252,17 @@ async function onUpload() {
             .filter((id): id is string => !!id)
         if (assetIds.length) {
             try {
-                const r = await syncNoteImages(noteId, assetIds, {
-                    dt,
-                    keep_existing: true,
-                })
-                // those left out stay in Immich and in this tab, unselected
-                const notAdded = notAddedMessage(
-                    r.data.failed as NotAddedPhoto[]
+                // after any job already running for the note
+                // to the note the files were picked on, even if the day
+                // has changed since
+                const { job, started } = await props.photoJob.start(
+                    { photos: assetIds, dt, keep_existing: true },
+                    { note: noteId, waitIfBusy: true }
                 )
+                // those left out stay in Immich and in this tab, unselected
+                const notAdded = started
+                    ? jobMessage(job)
+                    : 'not added to the note: other photo jobs kept it busy'
                 if (notAdded) errors.push(`Stored, but ${notAdded}`)
             } catch (e: any) {
                 // they stay in Immich and in this tab, unselected

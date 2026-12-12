@@ -48,20 +48,97 @@
                     icon="mdi-check-circle"
                     color="primary"
                 />
+                <template v-if="overlays[item.id]">
+                    <template v-if="overlays[item.id]?.state === 'failed'">
+                        <v-tooltip
+                            :text="overlays[item.id]?.reason || 'failed'"
+                            location="top"
+                        >
+                            <template #activator="{ props: tip }">
+                                <v-icon
+                                    v-bind="tip"
+                                    class="thumb-state"
+                                    icon="mdi-alert-circle"
+                                    color="error"
+                                    :aria-label="`Not added: ${overlays[item.id]?.reason}`"
+                                />
+                            </template>
+                        </v-tooltip>
+                        <v-btn
+                            class="thumb-retry"
+                            size="x-small"
+                            variant="elevated"
+                            prepend-icon="mdi-refresh"
+                            :disabled="running"
+                            @click.stop="$emit('retry')"
+                            @keydown.stop
+                        >
+                            Retry
+                        </v-btn>
+                    </template>
+                    <v-icon
+                        v-else
+                        class="thumb-state"
+                        size="small"
+                        :icon="STAGE_ICON[overlays[item.id]!.state]"
+                        :aria-label="overlays[item.id]?.state"
+                    />
+                    <v-progress-linear
+                        class="thumb-bar"
+                        location="bottom"
+                        :model-value="overlays[item.id]?.bar"
+                        :color="overlays[item.id]?.state === 'failed' ? 'error' : 'primary'"
+                        height="6"
+                        :aria-label="`Adding to the note: ${overlays[item.id]?.state}`"
+                    />
+                </template>
             </v-img>
         </v-col>
     </v-row>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { IPhotoItem } from '@/composables/usePhotoSelection'
-defineProps<{
+import {
+    overlayFor,
+    PhotoStage,
+    TileProgress,
+} from '@/composables/usePhotoJob'
+
+const props = defineProps<{
     items: IPhotoItem[]
     badge?: string
+    // each photo's place in the note's Photo Job, by asset id
+    progress?: Record<string, TileProgress>
+    running?: boolean
 }>()
 defineEmits<{
     toggle: [item: IPhotoItem]
+    retry: []
 }>()
+
+const STAGE_ICON: Record<PhotoStage, string> = {
+    sending: 'mdi-upload',
+    queued: 'mdi-clock-outline',
+    fetching: 'mdi-download',
+    shrinking: 'mdi-arrow-collapse',
+    adding: 'mdi-note-plus-outline',
+    ready: 'mdi-timer-sand',
+    done: 'mdi-check',
+    failed: 'mdi-alert-circle',
+    removing: 'mdi-minus-circle-outline',
+}
+
+// what each tile shows over its photo, by asset id
+const overlays = computed<Record<string, TileProgress | null>>(() =>
+    Object.fromEntries(
+        props.items.map((item) => [
+            item.id,
+            overlayFor(props.progress?.[item.id], !!props.running),
+        ])
+    )
+)
 </script>
 
 <style scoped>
@@ -103,6 +180,27 @@ defineEmits<{
 
 .thumb-error {
     background: rgba(var(--v-theme-on-surface), 0.06);
+}
+
+.thumb-bar {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+}
+
+.thumb-state {
+    position: absolute;
+    bottom: 10px;
+    left: 4px;
+    border-radius: 50%;
+    background: rgb(var(--v-theme-surface));
+}
+
+.thumb-retry {
+    position: absolute;
+    bottom: 10px;
+    right: 4px;
 }
 
 @media (prefers-reduced-motion: reduce) {
