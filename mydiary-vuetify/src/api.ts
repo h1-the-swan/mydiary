@@ -224,6 +224,23 @@ export interface PerformSongUpdate {
   learned_date?: string | null;
 }
 
+export interface PhotoProgressRead {
+  asset_id: string;
+  state: string;
+  fraction: number;
+  reason?: string | null;
+}
+
+export interface PhotoJobRead {
+  id: string;
+  note_id: string;
+  status: string;
+  error?: string | null;
+  photos: PhotoProgressRead[];
+  started_at: string;
+  finished_at?: string | null;
+}
+
 export type PocketStatusEnum = typeof PocketStatusEnum[keyof typeof PocketStatusEnum];
 
 
@@ -486,6 +503,12 @@ export interface SpotifyTrackHistoryRead {
   context_type?: number | null;
   spotify_id: string;
   track: SpotifyTrackBase;
+}
+
+export interface StartPhotoJob {
+  photos: string[];
+  keep_existing?: boolean;
+  dt?: string | null;
 }
 
 export interface TargetRefRead {
@@ -751,6 +774,10 @@ keep_existing?: boolean;
 };
 
 export type SyncNoteImages200 = { [key: string]: unknown };
+
+export type ActivePhotoJobParams = {
+note_id: string;
+};
 
 export type ReadPerformSongsListParams = {
 offset?: number;
@@ -2079,6 +2106,84 @@ export const getSyncNoteImagesUrl = (noteId: string,
 }
 
 /**
+ * Start adding (and removing) photos in the note, as `syncNoteImages`
+ * does, on a thread of its own. Watch it with `photoJob` or its event
+ * stream, `GET /photo_jobs/{job_id}/events`.
+ * @summary Start Photo Job
+ */
+export const startPhotoJob = (
+    noteId: string,
+    startPhotoJobBody: StartPhotoJob, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<PhotoJobRead>> => {
+    return axios.post(
+      `/photo_jobs/${noteId}`,
+      startPhotoJobBody,options
+    );
+  }
+export const getStartPhotoJobUrl = (noteId: string,) => {
+
+  return axios.create({
+    baseURL: '',
+    params: null,
+  }).getUri({
+    url: `/photo_jobs/${noteId}`,
+    baseURL: '',
+
+
+  });
+}
+
+/**
+ * @summary Read Photo Job
+ */
+export const photoJob = (
+    jobId: string, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<PhotoJobRead>> => {
+    return axios.get(
+      `/photo_jobs/${jobId}`,options
+    );
+  }
+export const getPhotoJobUrl = (jobId: string,) => {
+
+  return axios.create({
+    baseURL: '',
+    params: null,
+  }).getUri({
+    url: `/photo_jobs/${jobId}`,
+    baseURL: '',
+
+
+  });
+}
+
+/**
+ * The note's running job, or else its most recent finished one if that
+ * finished recently; null if neither.
+ * @summary Read Active Photo Job
+ */
+export const activePhotoJob = (
+    params: ActivePhotoJobParams, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<PhotoJobRead | null>> => {
+    return axios.get(
+      `/photo_jobs`,{
+    ...options,
+        params: {...params, ...options?.params},}
+    );
+  }
+export const getActivePhotoJobUrl = (params: ActivePhotoJobParams,) => {
+
+  return axios.create({
+    baseURL: '',
+    params: null,
+  }).getUri({
+    url: `/photo_jobs`,
+    baseURL: '',
+    params,
+
+  });
+}
+
+/**
  * @summary Create Perform Song
  */
 export const createPerformSong = (
@@ -3177,6 +3282,9 @@ export type UploadedImagesForDayResult = AxiosResponse<MyDiaryImageRead[]>
 export type StoreUploadResult = AxiosResponse<MyDiaryImageRead>
 export type IphoneCaptureTimesResult = AxiosResponse<IPhoneCaptureRead[]>
 export type SyncNoteImagesResult = AxiosResponse<SyncNoteImages200>
+export type StartPhotoJobResult = AxiosResponse<PhotoJobRead>
+export type PhotoJobResult = AxiosResponse<PhotoJobRead>
+export type ActivePhotoJobResult = AxiosResponse<PhotoJobRead | null>
 export type CreatePerformSongResult = AxiosResponse<PerformSongRead>
 export type ReadPerformSongsListResult = AxiosResponse<PerformSongRead[]>
 export type PerformSongCountResult = AxiosResponse<number>

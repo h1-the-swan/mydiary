@@ -8,7 +8,7 @@ import re
 import secrets
 import threading
 import pendulum
-from typing import Dict, List, Literal, Optional, Set, Tuple, Union, Any
+from typing import Any, Callable, ContextManager, Dict, List, Literal, Optional, Set, Tuple, Union
 from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi import (
@@ -23,7 +23,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi import BackgroundTasks, Body
 from dataclasses import asdict
 import pydantic
@@ -50,6 +50,7 @@ from .diary_note import (
     words_of,
 )
 from .joplin_port import HttpJoplin, JoplinPort
+from .photo_jobs import JobAlreadyRunning, PhotoJob, PhotoJobRegistry
 from .db import Session, engine, select, func, get_db_status
 from .hashtags import slugify_tag, tag_key
 from .tags import (
@@ -2016,6 +2017,12 @@ def iphone_capture_times(
     ]
 
 
+def _immich_photo_source(session: Session, immich: ImmichPort):
+    from .immich_photos import ImmichPhotoSource, known_upload_ids
+
+    return ImmichPhotoSource(immich, known_upload_ids(session), owner_id=immich.owner_id())
+
+
 @app.post(
     "/images/sync_note/{note_id}",
     operation_id="syncNoteImages",
@@ -2035,16 +2042,13 @@ def sync_note_images_route(
     desired list of Immich asset ids). With `keep_existing`, add `photos` to
     the ones the note already shows instead, and remove nothing."""
     from .image_sync import sync_note_images
-    from .immich_photos import ImmichPhotoSource, known_upload_ids
 
     try:
         with _immich_errors():
             return sync_note_images(
                 session=session,
                 joplin=joplin,
-                photo_source=ImmichPhotoSource(
-                    immich, known_upload_ids(session), owner_id=immich.owner_id()
-                ),
+                photo_source=_immich_photo_source(session, immich),
                 note_id=note_id,
                 desired_ids=photos,
                 diary_date=pendulum.parse(dt).date() if dt else None,
@@ -2052,6 +2056,142 @@ def sync_note_images_route(
             )
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+_photo_jobs = PhotoJobRegistry()
+
+
+def get_photo_jobs() -> PhotoJobRegistry:
+    return _photo_jobs
+
+
+def get_job_session_factory() -> Callable[[], ContextManager[Session]]:
+    """How a Photo Job opens its own session. The request's session closes
+    when the response is sent, long before the job ends."""
+    return lambda: Session(engine)
+
+
+def get_job_joplin_factory() -> Callable[[], ContextManager[JoplinPort]]:
+    """How a Photo Job opens its own Joplin port, for the same reason."""
+    return open_joplin_port
+
+
+class StartPhotoJob(SQLModel):
+    photos: List[str]  # the desired Immich asset ids
+    keep_existing: bool = False
+    dt: Optional[str] = None
+
+
+class PhotoProgressRead(SQLModel):
+    asset_id: str
+    state: str
+    fraction: float
+    reason: Optional[str] = None
+
+
+class PhotoJobRead(SQLModel):
+    id: str
+    note_id: str
+    status: str
+    error: Optional[str] = None
+    photos: List[PhotoProgressRead]
+    started_at: str
+    finished_at: Optional[str] = None
+
+
+@app.post(
+    "/photo_jobs/{note_id}",
+    operation_id="startPhotoJob",
+    response_model=PhotoJobRead,
+    responses={409: {"description": "the note already has a running job; detail.job_id names it"}},
+)
+def start_photo_job(
+    *,
+    note_id: str,
+    body: StartPhotoJob,
+    jobs: PhotoJobRegistry = Depends(get_photo_jobs),
+    open_session: Callable[[], ContextManager[Session]] = Depends(get_job_session_factory),
+    open_joplin: Callable[[], ContextManager[JoplinPort]] = Depends(get_job_joplin_factory),
+    immich: ImmichPort = Depends(get_immich),
+):
+    """Start adding (and removing) photos in the note, as `syncNoteImages`
+    does, on a thread of its own. Watch it with `photoJob` or its event
+    stream, `GET /photo_jobs/{job_id}/events`."""
+    from .image_sync import sync_note_images
+
+    diary_date = pendulum.parse(body.dt).date() if body.dt else None
+
+    def run(job: PhotoJob) -> dict:
+        with open_session() as session, open_joplin() as joplin:
+            return sync_note_images(
+                session=session,
+                joplin=joplin,
+                photo_source=_immich_photo_source(session, immich),
+                note_id=note_id,
+                desired_ids=body.photos,
+                diary_date=diary_date,
+                keep_existing=body.keep_existing,
+                progress=job.report,
+            )
+
+    job = PhotoJob(
+        note_id=note_id,
+        desired_ids=list(body.photos),
+        keep_existing=body.keep_existing,
+        dt=body.dt,
+    )
+    try:
+        jobs.start(job, run)
+    except JobAlreadyRunning as e:
+        raise HTTPException(
+            status_code=409, detail={"message": str(e), "job_id": e.job.id}
+        )
+    return job.snapshot()
+
+
+@app.get("/photo_jobs/{job_id}", operation_id="photoJob", response_model=PhotoJobRead)
+def read_photo_job(*, job_id: str, jobs: PhotoJobRegistry = Depends(get_photo_jobs)):
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="no such photo job, or it finished a while ago")
+    return job.snapshot()
+
+
+@app.get(
+    "/photo_jobs",
+    operation_id="activePhotoJob",
+    response_model=Optional[PhotoJobRead],
+)
+def read_active_photo_job(*, note_id: str, jobs: PhotoJobRegistry = Depends(get_photo_jobs)):
+    """The note's running job, or else its most recent finished one if that
+    finished recently; null if neither."""
+    job = jobs.for_note(note_id)
+    return job.snapshot() if job is not None else None
+
+
+def _sse(event: str, data: Optional[dict]) -> str:
+    if data is None:
+        # a comment line, which EventSource ignores; it keeps proxies from
+        # timing the stream out while nothing changes
+        return f": {event}\n\n"
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.get("/photo_jobs/{job_id}/events", include_in_schema=False)
+def photo_job_events(*, job_id: str, jobs: PhotoJobRegistry = Depends(get_photo_jobs)):
+    """Server-sent events: a `snapshot`, then a `photo` per change, then
+    `end` with the final snapshot. Left out of the OpenAPI schema: the
+    frontend reads it with EventSource, not the generated client."""
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="no such photo job, or it finished a while ago")
+    return StreamingResponse(
+        (_sse(event, data) for event, data in job.events()),
+        media_type="text/event-stream",
+        # X-Accel-Buffering turns off nginx's buffering, so each event goes
+        # out as it happens
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _spotify_id_error(msg: str) -> HTTPException:
