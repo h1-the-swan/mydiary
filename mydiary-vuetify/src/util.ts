@@ -32,13 +32,13 @@ export function fromDateStr(s: string): Date {
     return new Date(year, month - 1, day)
 }
 
-// A photo `syncNoteImages` left out of the note, and why
+// A photo a Photo Job left out of the note, and why
 export interface NotAddedPhoto {
     asset_id: string
     reason: string
 }
 
-// What to tell the diarist about the photos a sync left out; '' if none
+// What to tell the diarist about the photos a job left out; '' if none
 export function notAddedMessage(failed: NotAddedPhoto[] | undefined): string {
     if (!failed?.length) return ''
     const reasons = [...new Set(failed.map((f) => f.reason))]
