@@ -19,7 +19,7 @@ paths and dates, so the filled-in copy is never committed. The procedure is in
 
 | What | File | Taken at | Checked |
 |---|---|---|---|
-| archive manifest | | | |
+| archive manifest or file list | | | |
 | uploads manifest | | | |
 | archive copy | | | diff passed? |
 | Nextcloud database dump | | | |
@@ -34,7 +34,7 @@ paths and dates, so the filled-in copy is never committed. The procedure is in
 | 2. verified backup copy | | | |
 | 3. database backups | | | |
 | 4. paperwork | | | |
-| 5. stop mydiary backend and Nextcloud | | | |
+| 5. stop mydiary backend, Nextcloud and Immich | | | |
 | 6. move the archive | | | |
 | 7. repoint Immich's mount | | | old host source: / new: |
 | 8. re-verify (manifest diff, Immich offline assets) | | | |

@@ -35,9 +35,11 @@ capture times, so none of it is committed. Tickets and notes get counts only.
 - `backend/scripts/archive_manifest.py` runs on the host, with only the
   standard library. `write FOLDER -o OUT.csv` records each file's relative
   path, size, sha256 and mtime. `diff A B` compares two folders or manifests,
-  and exits non-zero if a file was added, is missing, or changed. It refuses to
-  write a manifest inside a git checkout. Hashing the whole archive takes a
-  long time; run it in a terminal that can stay open.
+  and exits non-zero if a file was added, is missing, or changed. A file that
+  can't be read is recorded without a hash, and both commands list it and exit
+  non-zero. A folder that can't be listed stops the run. It refuses to write a
+  manifest inside a git checkout or over an existing one. Hashing the whole
+  archive takes a long time; run it in a terminal that can stay open.
 - `backend/scripts/compare_phone_backup.py` runs in the backend container. For
   a date range (default: the last seven days) it prints, per day, how many
   images Nextcloud's phone-upload folder holds and how many of them the Immich
@@ -83,7 +85,10 @@ Nextcloud.
   holds before going on.
 - Don't move while Immich has a large thumbnail backlog (Administration →
   Jobs). The new build's day page needs `preview` renditions.
-- Check free space: step 2 copies the whole archive into `<BACKUP>`.
+- Choose which version of the move to follow. The main one reads the whole
+  archive several times and needs free space in `<BACKUP>` for a full copy.
+  [Moving without reading the photos](#moving-without-reading-the-photos) needs
+  neither, but leaves no verified copy.
 - mydiary reads photos from Immich over HTTP and mounts neither the archive
   nor `<UPLOADS>`. If that changes, step 7 must also change the host source of
   mydiary's read-only archive mount, and the revert must change it back.
@@ -95,11 +100,23 @@ Log each step's time and result in the move log as you go.
 1. **Manifest.**
    `python3 backend/scripts/archive_manifest.py write <ARCHIVE> -o <BACKUP>/manifest-archive-before.csv`,
    and the same for `<UPLOADS>` into `manifest-uploads-before.csv`.
+
+   If it lists unreadable files, stop and find out why before
+   going on. Keep this manifest, since a later run may fail to read files that
+   this one hashed. Record the unreadable files in the move log, and replace
+   each from another copy if there is one.
+
+   Below, a `diff` against this manifest *passes* if it exits 0, or if the only
+   files it reports are unreadable ones recorded in the move log. Those have no
+   hash here, so they show as `unreadable` even once replaced; check each
+   replacement against the copy it came from. One listed as `missing` is a
+   failure, except in step 2, where the copy may have had to skip it.
 2. **Verified backup copy.** Copy `<ARCHIVE>` to `<BACKUP>/archive-copy`
    keeping times (`cp -a` or `rsync -a`), then
    `archive_manifest.py diff <BACKUP>/manifest-archive-before.csv <BACKUP>/archive-copy`.
    It must pass. A file Nextcloud wrote after the manifest shows as added;
-   rewrite the manifest and the copy until they agree.
+   write a new manifest under another name, update the copy, and repeat until
+   they agree. Use the manifest that agreed in the later steps.
 3. **Database backups.**
    - Nextcloud: turn maintenance mode on
      (`docker compose exec -u www-data app php occ maintenance:mode --on` in
@@ -109,17 +126,30 @@ Log each step's time and result in the move log as you go.
    - Immich: start a database backup from Administration → Jobs (or take the
      newest nightly dump from Immich's `backups/` folder), and copy it to
      `<BACKUP>`.
-   - mydiary: copy the database with `sqlite3 database.db ".backup <BACKUP>/mydiary.db"`
-     from `backend/`.
+   - mydiary: from the primary checkout, copy the database into
+     `<BACKUP>/mydiary-before-migration.db`. This is safe while the backend
+     runs. Never repeat it under that name once step 10 has migrated the
+     database, since the revert needs the old one:
+
+     ```sh
+     python3 -c 'import sqlite3, sys; s, d = map(sqlite3.connect, sys.argv[1:]); s.backup(d)' \
+       backend/mydiary/database.db <BACKUP>/mydiary-before-migration.db
+     ```
 4. **Paperwork.** Fill in the move log's paths and backup locations, and read
    the revert section below once so its steps are known before they're needed.
-5. **Stop** the mydiary backend and Nextcloud (`docker compose stop` in each).
-6. **Move** `<ARCHIVE>` to `<NEW_ARCHIVE>` with `mv`. It's on the same drive, so
-   this renames rather than copies.
+5. **Stop** the mydiary backend, Nextcloud and Immich (`docker compose stop` in
+   each). Immich has the archive mounted, and a library scan during the move
+   would mark its photos offline.
+6. **Move** it with `mv --no-copy -T <ARCHIVE> <NEW_ARCHIVE>`. On the same drive
+   this is a rename, which doesn't read or write the photos. `--no-copy` makes
+   `mv` fail if it can't rename, where it would otherwise copy and delete.
 7. **Repoint Immich.** In `<IMMICH_COMPOSE>`, change only the host side of the
    bind mount that ends in `:/mnt/nextcloud-photos:ro` to `<NEW_ARCHIVE>`.
-   Restart Immich. An agent doing this stops and asks first: the file is
-   outside this repo.
+   Start Immich with `docker compose up -d`; `start` and `restart` would keep
+   the old mount. Before going on, check that
+   `docker compose exec <immich server service> ls /mnt/nextcloud-photos` lists
+   the year folders, because scanning an empty mount marks every photo offline.
+   An agent doing this stops and asks first: the file is outside this repo.
 8. **Re-verify.** `archive_manifest.py diff <BACKUP>/manifest-archive-before.csv <NEW_ARCHIVE>`
    must pass. In Immich, scan the phone-archive library and check it reports
    no offline assets.
@@ -127,14 +157,58 @@ Log each step's time and result in the move log as you go.
    off, and run `occ files:scan` on the old path, so it drops their entries.
 10. **Migrate mydiary's data.** Check out the new build and start only its
     backend (`docker compose up -d --build backend`), since the remap script
-    exists only there. Run
+    exists only there. Run `docker compose exec backend alembic upgrade head`,
+    which adds the columns the remap fills in. Then run
     `docker compose exec backend python scripts/remap_photos_to_immich.py --dry-run`,
-    then without `--dry-run` once it reports nothing unmatched. It backs the
-    database up first.
+    and again without `--dry-run` once it reports nothing unmatched. The real
+    run backs the database up first.
 11. **Bring up the rest of the new build** (`docker compose up -d --build`) and
     check the day page and a photo add in the browser.
 
-Afterwards:
+### Moving without reading the photos
+
+This version suits an archive that is too large to copy or hash in reasonable
+time. It compares file names, sizes and times, so it shows that the move lost
+nothing, but not that every file is intact. It makes no copy of the archive, so
+back that up separately.
+
+1. **Put `<BACKUP>` on a different drive from the archive.** It holds only the file lists, the
+   database dumps, a copy of `<UPLOADS>` and the move log, which are small.
+2. **Save the Uploads.** Write `manifest-uploads-before.csv` as in step 1, copy
+   `<UPLOADS>` to `<BACKUP>/uploads-copy` with `cp -a`, and check that
+   `archive_manifest.py diff` passes between the two.
+3. **Deploy the new build first**, with the archive where it is: the mydiary
+   backup from step 3, then steps 10 and 11. The new build finds the archive by
+   its container path, so it works the same before and after the move. If the
+   dry run reports recent photos with no Immich asset, scan the phone-archive
+   library and run it again.
+4. **Switch off Nextcloud auto-upload** once the side-by-side run has had its
+   full week with nothing missing and the day page shows a new day's iPhone
+   photos from Immich. The archive then stops changing, and the phone
+   doesn't look for a folder that has moved.
+5. **List the files in place of steps 1 and 2.** This reads names, sizes and
+   times only:
+
+   ```sh
+   list() { (cd "$1" && find . -type f -printf '%P\t%s\t%T@\n' | LC_ALL=C sort); }
+   list <ARCHIVE> > <BACKUP>/list-archive-before.tsv
+   ```
+
+   Stop if `find` prints an error.
+6. **Carry on with steps 3 to 9**, leaving out the mydiary backup in step 3,
+   which is already done. In step 8, compare lists instead of manifests. `diff`
+   must print nothing (in a new terminal, define `list` again first):
+
+   ```sh
+   list <NEW_ARCHIVE> | diff <BACKUP>/list-archive-before.tsv -
+   ```
+7. **Start mydiary again** with `docker compose up -d`, and check that the day
+   page still shows photos from the archive.
+
+In a revert, step 2 has no archive copy to restore from, and step 3 becomes
+`list <ARCHIVE> | diff <BACKUP>/list-archive-before.tsv -`.
+
+### Afterwards
 
 - Once the migration has verified each Upload in Immich, move the Upload
   originals from `<UPLOADS>` into `<BACKUP>/uploads`.
@@ -150,17 +224,20 @@ Asset ids don't change in either direction, so mydiary needs nothing redone,
 and its database backup is only for a migration gone wrong.
 
 1. Stop Immich, Nextcloud and the mydiary backend.
-2. Move the files back: `mv <NEW_ARCHIVE> <ARCHIVE>`. If anything is lost or
-   damaged, restore it from `<BACKUP>/archive-copy`.
+2. Move the files back. If `<ARCHIVE>` exists again, because the Nextcloud app
+   or Docker recreated it, first move that folder into `<BACKUP>`. Then run
+   `mv --no-copy -T <NEW_ARCHIVE> <ARCHIVE>`. If anything is lost or damaged,
+   restore it from `<BACKUP>/archive-copy`.
 3. Check `archive_manifest.py diff <BACKUP>/manifest-archive-before.csv <ARCHIVE>`
    passes.
 4. In `<IMMICH_COMPOSE>`, set the bind mount's host source back to `<ARCHIVE>`
-   and start Immich. Scan the library and check for offline assets.
+   and start Immich with `docker compose up -d`. Check the mount as in step 7 of
+   the move, then scan the library and check for offline assets.
 5. If the Upload originals were moved to `<BACKUP>/uploads`, move them back
    to `<UPLOADS>` and check
    `archive_manifest.py diff <BACKUP>/manifest-uploads-before.csv <UPLOADS>`
    passes.
-6. Start Nextcloud and run `occ files:scan` on the archive and `<UPLOADS>`
+6. Start Nextcloud, turn maintenance mode off if it is on, and run `occ files:scan` on the archive and `<UPLOADS>`
    paths so it lists the files again.
 7. If Nextcloud's favorites or shares on those files matter, restore its
    database from the dump. With maintenance mode on and only the `db` service
@@ -170,5 +247,6 @@ and its database backup is only for a migration gone wrong.
    (`docker compose exec -T db psql -U <user> <database> < <BACKUP>/nextcloud-db.sql`),
    start Nextcloud, turn maintenance mode off and scan again.
 8. If the migration ran and the old build is going back, restore
-   `<BACKUP>/mydiary.db` and deploy the old build.
+   `<BACKUP>/mydiary-before-migration.db` and deploy the old build. Otherwise
+   start the mydiary backend again.
 9. Record every step in the move log.
