@@ -23,12 +23,12 @@ hashtag itself goes.
 
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from sqlalchemy import func
+from sqlalchemy import ColumnElement, Select, String, cast, false, func, or_
 from sqlmodel import Session, select
 
-from .hashtags import parse_hashtags, parse_key, slugify_tag
+from .hashtags import parse_hashtags, parse_key, slugify_tag, tag_key
 from .models import Dog, JoplinNote, PerformSong, PocketArticle, Recipe, Tag, TagLink
 
 import logging
@@ -47,6 +47,28 @@ DAY = "day"
 
 class UnknownTargetType(ValueError):
     """The target_type is not a key in ENTITY_KINDS."""
+
+
+class TagConflict(Exception):
+    """A tag edit that the data refuses, as opposed to unusable input (a
+    ValueError). Not a ValueError, so a handler for bad input can't catch it."""
+
+
+class TagWrittenInNotes(TagConflict):
+    """The key is written as a hashtag in a note, so the next sync would read
+    the old hashtag and recreate the old tag."""
+
+
+class TagKeyTaken(TagConflict):
+    """Another tag already has the key."""
+
+
+class _Unset:
+    def __repr__(self) -> str:
+        return "UNSET"
+
+
+UNSET = _Unset()  # "not given", as distinct from None
 
 
 # --- the registry ----------------------------------------------------------
@@ -239,6 +261,97 @@ def delete_tag(session: Session, tag: Tag, commit: bool = True) -> None:
         session.commit()
 
 
+def edit_tag(
+    session: Session,
+    tag: Tag,
+    *,
+    name: Union[str, None, _Unset] = UNSET,
+    namespace: Union[str, None, _Unset] = UNSET,
+    slug: Union[str, None, _Unset] = UNSET,
+    commit: bool = True,
+) -> Tag:
+    """Rename a tag, re-key it, or both.
+
+    Leave a field out to keep it; None is a value, not "not given". Both halves
+    of a new key are normalised. Either half with nothing slug-shaped in it is
+    a ValueError (a slug of None too); a namespace of None or "" clears it
+    instead. A key change is refused while any note still writes the tag
+    (TagWrittenInNotes) or when another tag has the new key (TagKeyTaken). A name that was still the
+    default (the slug) follows the new slug. A non-empty `name` is applied
+    last, stripped; an empty one is ignored."""
+    new_namespace, new_slug = tag.namespace, tag.slug
+    if not isinstance(namespace, _Unset):
+        new_namespace = slugify_tag(namespace) if namespace else ""
+    if not isinstance(slug, _Unset):
+        new_slug = slugify_tag(slug or "")
+    if (new_namespace, new_slug) != (tag.namespace, tag.slug):
+        note_links = session.exec(
+            select(func.count()).where(
+                TagLink.tag_id == tag.id, TagLink.source == SOURCE_NOTE
+            )
+        ).one()
+        if note_links:
+            raise TagWrittenInNotes(
+                f"#{tag.key} is written in {note_links} note(s); change it there "
+                "and sync again, or edit the name instead"
+            )
+        clash = session.exec(
+            select(Tag).where(Tag.namespace == new_namespace, Tag.slug == new_slug)
+        ).one_or_none()
+        if clash is not None and clash.id != tag.id:
+            raise TagKeyTaken(
+                f"a tag with key {tag_key(new_namespace, new_slug)} already exists"
+            )
+        if tag.name == tag.slug:
+            tag.name = new_slug  # the label was the default; keep it so
+        tag.namespace, tag.slug = new_namespace, new_slug
+    if not isinstance(name, _Unset) and name:
+        tag.name = name.strip()
+    session.add(tag)
+    if commit:
+        session.commit()
+        session.refresh(tag)
+    else:
+        session.flush()
+    return tag
+
+
+def find_tags(
+    session: Session,
+    *,
+    namespace: Optional[str] = None,
+    q: Optional[str] = None,
+    target_type: Optional[str] = None,
+    offset: int = 0,
+    limit: int = 1000,
+) -> List[Tag]:
+    """Tags filtered for the index, ordered by namespace then slug (so bare
+    tags come first).
+
+    `namespace` is exact, "" for bare tags. `q` is a substring of the name,
+    slug or namespace, case ignored. `target_type` keeps tags attached to at
+    least one thing of that kind; an unregistered one is UnknownTargetType."""
+    stmt = select(Tag)
+    if namespace is not None:
+        stmt = stmt.where(Tag.namespace == namespace)
+    if q:
+        like = f"%{q.strip().lower()}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(Tag.name).like(like),
+                Tag.slug.like(like),
+                Tag.namespace.like(like),
+            )
+        )
+    if target_type is not None:
+        kind_for(target_type)
+        stmt = stmt.where(
+            Tag.id.in_(select(TagLink.tag_id).where(TagLink.target_type == target_type))
+        )
+    stmt = stmt.order_by(Tag.namespace, Tag.slug).offset(offset).limit(limit)
+    return list(session.exec(stmt).all())
+
+
 def tag_link_counts(session: Session) -> Dict[int, int]:
     rows = session.exec(
         select(TagLink.tag_id, func.count()).group_by(TagLink.tag_id)
@@ -297,6 +410,52 @@ def tags_for_targets(
     for target_id, tag in rows:
         out[target_id].append(tag)
     return out
+
+
+def targets_with_all_tags(
+    session: Session, target_type: str, keys: Iterable[str]
+) -> Select:
+    """A SELECT of the ids of things of `target_type` carrying every one of
+    `keys`, whatever the links' sources. The ids are strings, as
+    `TagLink.target_id` stores them; `has_all_tags` does the cast for a filter
+    on a table's own id column.
+
+    Returned unexecuted, so a caller filters in the same query and a large
+    match never becomes a list of bound parameters. A key that cannot be
+    parsed, or names no tag, matches nothing, and so does an empty `keys`. A
+    repeated key counts once. An unregistered `target_type` is
+    UnknownTargetType."""
+    kind_for(target_type)
+    tag_ids = set()
+    for key in keys:
+        try:
+            tag = tag_by_key(session, key)
+        except ValueError:
+            tag = None
+        if tag is None:
+            return select(TagLink.target_id).where(false())
+        tag_ids.add(tag.id)
+    if not tag_ids:
+        return select(TagLink.target_id).where(false())
+    return (
+        select(TagLink.target_id)
+        .where(TagLink.target_type == target_type, TagLink.tag_id.in_(tag_ids))
+        .group_by(TagLink.target_id)
+        .having(func.count(func.distinct(TagLink.tag_id)) == len(tag_ids))
+    )
+
+
+def has_all_tags(
+    session: Session, id_column: Any, target_type: str, keys: Iterable[str]
+) -> ColumnElement[bool]:
+    """A WHERE clause on `id_column` keeping the rows of `target_type` that
+    carry every one of `keys`, as `targets_with_all_tags` matches them, e.g.
+    `select(PocketArticle).where(has_all_tags(session, PocketArticle.id,
+    "article", keys))`. The column is cast to a string to compare with
+    `TagLink.target_id`, so any id type works."""
+    return cast(id_column, String).in_(
+        targets_with_all_tags(session, target_type, keys)
+    )
 
 
 def _ensure_links(

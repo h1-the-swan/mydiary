@@ -6,12 +6,26 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from mydiary.models import Dog, JoplinNote, PerformSong, Tag, TagLink
+from mydiary.models import (
+    Dog,
+    JoplinNote,
+    PerformSong,
+    PocketArticle,
+    PocketStatusEnum,
+    Tag,
+    TagLink,
+)
 from mydiary.tags import (
     ENTITY_KINDS,
     UnknownTargetType,
+    TagConflict,
+    TagKeyTaken,
+    TagWrittenInNotes,
     delete_tag,
+    edit_tag,
+    find_tags,
     get_or_create_tag,
+    has_all_tags,
     namespaces,
     resolve_tag,
     set_target_tags,
@@ -20,6 +34,7 @@ from mydiary.tags import (
     tag_link_counts,
     tag_targets,
     tags_for_target,
+    targets_with_all_tags,
     tags_for_targets,
 )
 
@@ -240,6 +255,213 @@ class TestLookups:
         delete_tag(db_session, tag_by_key(db_session, "a"))
         assert tag_by_key(db_session, "a") is None
         assert [t.key for t, _ in tags_for_target(db_session, "article", "1")] == ["b"]
+
+
+class TestFindTags:
+    def _seed(self, session: Session):
+        set_target_tags(session, "song", "7", ["rock", "dog:ruffles"])
+        set_target_tags(session, "article", "1", ["Saved For Later"], source="pocket", raw_names=True)
+        get_or_create_tag(session, "book", "lonely")
+
+    def test_everything_bare_tags_first_then_by_namespace_and_slug(self, db_session: Session):
+        self._seed(db_session)
+        assert [t.key for t in find_tags(db_session)] == [
+            "rock",
+            "saved-for-later",
+            "book:lonely",
+            "dog:ruffles",
+        ]
+
+    def test_exact_namespace_and_empty_for_bare(self, db_session: Session):
+        self._seed(db_session)
+        assert [t.key for t in find_tags(db_session, namespace="dog")] == ["dog:ruffles"]
+        assert [t.key for t in find_tags(db_session, namespace="")] == ["rock", "saved-for-later"]
+        assert find_tags(db_session, namespace="do") == []
+
+    def test_q_matches_name_slug_or_namespace_ignoring_case(self, db_session: Session):
+        self._seed(db_session)
+        assert [t.key for t in find_tags(db_session, q="RUFF")] == ["dog:ruffles"]
+        assert [t.key for t in find_tags(db_session, q=" for later ")] == ["saved-for-later"]
+        assert [t.key for t in find_tags(db_session, q="boo")] == ["book:lonely"]
+
+    def test_target_type_keeps_tags_on_that_kind(self, db_session: Session):
+        self._seed(db_session)
+        assert [t.key for t in find_tags(db_session, target_type="song")] == ["rock", "dog:ruffles"]
+        assert find_tags(db_session, target_type="recipe") == []
+        with pytest.raises(UnknownTargetType):
+            find_tags(db_session, target_type="unicorn")
+
+    def test_offset_and_limit(self, db_session: Session):
+        self._seed(db_session)
+        assert [t.key for t in find_tags(db_session, offset=1, limit=2)] == [
+            "saved-for-later",
+            "book:lonely",
+        ]
+
+
+class TestTargetsWithAllTags:
+    def _ids(self, session: Session, target_type: str, keys):
+        return sorted(session.exec(targets_with_all_tags(session, target_type, keys)).all())
+
+    def _seed(self, session: Session):
+        set_target_tags(session, "article", "1", ["news", "internet"])
+        set_target_tags(session, "article", "2", ["news"])
+        set_target_tags(session, "article", "3", ["internet"], source="pocket")
+        set_target_tags(session, "song", "1", ["news", "internet"])
+
+    def test_one_key(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["news"]) == ["1", "2"]
+
+    def test_every_key_must_be_present(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["news", "internet"]) == ["1"]
+
+    def test_keys_are_normalised_and_any_source_counts(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["Internet"]) == ["1", "3"]
+
+    def test_a_repeated_key_counts_once(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["news", "news"]) == ["1", "2"]
+
+    def test_a_key_with_no_tag_matches_nothing(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["news", "nothing"]) == []
+
+    def test_an_unparseable_key_matches_nothing(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", ["news", "!!!"]) == []
+        assert self._ids(db_session, "article", ["news", ""]) == []
+
+    def test_other_target_types_are_ignored(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "song", ["news", "internet"]) == ["1"]
+        assert self._ids(db_session, "dog", ["news"]) == []
+
+    def test_unknown_target_type(self, db_session: Session):
+        with pytest.raises(UnknownTargetType):
+            targets_with_all_tags(db_session, "unicorn", ["news"])
+
+    def test_no_keys_matches_nothing(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, "article", []) == []
+
+
+class TestHasAllTags:
+    def _seed(self, session: Session):
+        for i in (1, 2, 3):
+            session.add(
+                PocketArticle(
+                    id=i, given_title=f"A{i}", resolved_title=f"A{i}",
+                    url=f"https://example.com/{i}", favorite=False,
+                    status=PocketStatusEnum.UNREAD,
+                )
+            )
+        session.commit()
+        set_target_tags(session, "article", "1", ["news", "internet"])
+        set_target_tags(session, "article", "2", ["news"])
+
+    def _ids(self, session: Session, keys):
+        stmt = select(PocketArticle.id).where(
+            has_all_tags(session, PocketArticle.id, "article", keys)
+        )
+        return sorted(session.exec(stmt).all())
+
+    def test_filters_an_integer_id_column(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, ["news"]) == [1, 2]
+        assert self._ids(db_session, ["news", "internet"]) == [1]
+
+    def test_an_unknown_key_matches_nothing(self, db_session: Session):
+        self._seed(db_session)
+        assert self._ids(db_session, ["news", "nothing"]) == []
+
+
+class TestEditTag:
+    def test_name_alone_changes_the_label_and_keeps_the_key(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock")
+        edit_tag(db_session, tag, name="  Rock music ")
+        assert (tag.key, tag.name) == ("rock", "Rock music")
+
+    def test_empty_name_is_ignored(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock", name="Rock")
+        edit_tag(db_session, tag, name="")
+        assert tag.name == "Rock"
+
+    def test_rekey_normalises_both_halves_and_keeps_links(self, db_session: Session):
+        set_target_tags(db_session, "song", "7", ["rock"])
+        tag = tag_by_key(db_session, "rock")
+        edit_tag(db_session, tag, namespace="Genre", slug="Rock N Roll")
+        assert tag.key == "genre:rock-n-roll"
+        assert tag_by_key(db_session, "rock") is None
+        assert [t.key for t, _ in tags_for_target(db_session, "song", "7")] == ["genre:rock-n-roll"]
+
+    def test_default_name_follows_the_slug(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock")
+        edit_tag(db_session, tag, slug="punk")
+        assert tag.name == "punk"
+
+    def test_a_chosen_name_stays_through_a_rekey(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock", name="Rock music")
+        edit_tag(db_session, tag, slug="punk")
+        assert tag.name == "Rock music"
+
+    def test_none_or_empty_namespace_clears_it(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "genre", "rock")
+        edit_tag(db_session, tag, namespace=None)
+        assert tag.key == "rock"
+        other = get_or_create_tag(db_session, "genre", "jazz")
+        edit_tag(db_session, other, namespace="")
+        assert other.key == "jazz"
+
+    def test_unset_fields_are_left_alone(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "genre", "rock", name="Rock")
+        edit_tag(db_session, tag)
+        assert (tag.key, tag.name) == ("genre:rock", "Rock")
+
+    def test_key_taken_by_another_tag_is_refused(self, db_session: Session):
+        get_or_create_tag(db_session, "", "hiking")
+        tag = get_or_create_tag(db_session, "genre", "rock")
+        with pytest.raises(TagKeyTaken, match="hiking"):
+            edit_tag(db_session, tag, namespace="", slug="hiking")
+        assert tag.key == "genre:rock"
+
+    def test_a_conflict_is_not_a_value_error(self):
+        # keeps a 409 out of the route's 422 handler for bad input
+        for error in (TagKeyTaken, TagWrittenInNotes):
+            assert issubclass(error, TagConflict)
+            assert not issubclass(error, ValueError)
+
+    def test_rekey_onto_its_own_key_is_fine(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock")
+        edit_tag(db_session, tag, slug="Rock", name="Rock!")
+        assert (tag.key, tag.name) == ("rock", "Rock!")
+
+    def test_a_tag_written_in_a_note_cannot_be_rekeyed(self, db_session: Session):
+        sync_note_tags(db_session, make_note("2026-09-13", "#hiking"))
+        tag = tag_by_key(db_session, "hiking")
+        with pytest.raises(TagWrittenInNotes, match="1 note"):
+            edit_tag(db_session, tag, slug="walking")
+        # its label is still free to change
+        edit_tag(db_session, tag, name="Hiking!")
+        assert (tag.key, tag.name) == ("hiking", "Hiking!")
+
+    def test_a_manual_link_does_not_block_a_rekey(self, db_session: Session):
+        set_target_tags(db_session, "day", "2026-09-13", ["hiking"])
+        tag = tag_by_key(db_session, "hiking")
+        edit_tag(db_session, tag, slug="walking")
+        assert tag.key == "walking"
+
+    def test_nothing_slug_shaped_is_a_value_error(self, db_session: Session):
+        tag = get_or_create_tag(db_session, "", "rock")
+        with pytest.raises(ValueError):
+            edit_tag(db_session, tag, slug="!!!")
+        with pytest.raises(ValueError):
+            edit_tag(db_session, tag, slug=None)
+        with pytest.raises(ValueError):
+            edit_tag(db_session, tag, namespace="!!!")
+        assert tag.key == "rock"
 
 
 class TestResolution:
