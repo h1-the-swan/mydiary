@@ -10,8 +10,25 @@ import type {
   AxiosResponse
 } from 'axios';
 
-export interface BodyUploadImagesToNote {
-  files: (Blob | File)[];
+export interface BodyStoreUpload {
+  file: Blob | File;
+  last_modified?: number | null;
+}
+
+export type PhotoKind = typeof PhotoKind[keyof typeof PhotoKind];
+
+
+export const PhotoKind = {
+  iphone: 'iphone',
+  upload: 'upload',
+  library: 'library',
+} as const;
+
+export interface DayPhotoRead {
+  asset_id: string;
+  kind: PhotoKind;
+  capture_time?: string | null;
+  is_favorite: boolean;
 }
 
 export interface DogCreate {
@@ -108,7 +125,7 @@ export interface HTTPValidationError {
 export interface IPhoneCaptureRead {
   capture_local: string;
   img_number?: string | null;
-  nextcloud_path: string;
+  asset_id: string;
 }
 
 export interface JoplinNote {
@@ -164,12 +181,14 @@ export interface LrclibLyricsRead {
 }
 
 export interface MyDiaryImageRead {
-  hash: string;
+  hash?: string | null;
   name?: string | null;
   filepath?: string | null;
   nextcloud_path?: string | null;
+  immich_asset_id?: string | null;
+  kind?: PhotoKind | null;
   description?: string | null;
-  thumbnail_size: number;
+  thumbnail_size?: number | null;
   joplin_resource_id?: string | null;
   created_at: string;
   orig_image_hash?: string | null;
@@ -203,6 +222,28 @@ export interface PerformSongUpdate {
   capo?: number | null;
   lyrics?: string | null;
   learned_date?: string | null;
+}
+
+export interface PhotoProgressRead {
+  asset_id: string;
+  state: string;
+  fraction: number;
+  reason?: string | null;
+}
+
+export interface PhotoJobRead {
+  id: string;
+  note_id: string;
+  desired_ids: string[];
+  keep_existing: boolean;
+  dt?: string | null;
+  status: string;
+  error?: string | null;
+  photos: PhotoProgressRead[];
+  added: string[];
+  removed: string[];
+  started_at: string;
+  finished_at?: string | null;
 }
 
 export type PocketStatusEnum = typeof PocketStatusEnum[keyof typeof PocketStatusEnum];
@@ -481,6 +522,13 @@ export interface SpotifyTrackHistoryRead {
   track: SpotifyTrackBase;
 }
 
+export interface StartPhotoJob {
+  /** @items.pattern ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ */
+  photos: string[];
+  keep_existing?: boolean;
+  dt?: string | null;
+}
+
 export interface TargetRefRead {
   kind: string;
   id: string;
@@ -676,8 +724,8 @@ min_dt: string;
 max_dt: string;
 };
 
-export type NextcloudThumbnailImgParams = {
-url: string;
+export type DayPhotosParams = {
+tz?: string;
 };
 
 export type OwntracksLocationsForDayParams = {
@@ -730,19 +778,18 @@ tz?: string;
 force?: boolean;
 };
 
-export type UploadImagesToNoteParams = {
+export type StoreUploadParams = {
 dt: string;
 };
 
 export type IphoneCaptureTimesParams = {
 since?: string | null;
+offset?: string | null;
 };
 
-export type SyncNoteImagesParams = {
-dt?: string | null;
+export type ActivePhotoJobParams = {
+note_id: string;
 };
-
-export type SyncNoteImages200 = { [key: string]: unknown };
 
 export type ReadPerformSongsListParams = {
 offset?: number;
@@ -1715,50 +1762,56 @@ export const getJoplinGetInfoAllDaysUrl = (params: JoplinGetInfoAllDaysParams,) 
 }
 
 /**
- * @summary Nextcloud Photos Thumbnails Url
+ * The Diary Day's iPhone and Library Photos in Immich, each photo once
+ * (see `immich_photos.day_photos`), oldest first.
+ * @summary Day Photos Route
  */
-export const nextcloudPhotosThumbnailUrls = (
-    dt: string, options?: AxiosRequestConfig
- ): Promise<AxiosResponse<string[]>> => {
+export const dayPhotos = (
+    dt: string,
+    params?: DayPhotosParams, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<DayPhotoRead[]>> => {
     return axios.get(
-      `/nextcloud/thumbnails/${dt}`,options
+      `/photos/day/${dt}`,{
+    ...options,
+        params: {...params, ...options?.params},}
     );
   }
-export const getNextcloudPhotosThumbnailUrlsUrl = (dt: string,) => {
+export const getDayPhotosUrl = (dt: string,
+    params?: DayPhotosParams,) => {
 
   return axios.create({
     baseURL: '',
     params: null,
   }).getUri({
-    url: `/nextcloud/thumbnails/${dt}`,
+    url: `/photos/day/${dt}`,
     baseURL: '',
-
+    params,
 
   });
 }
 
 /**
- * @summary Get Nextcloud Image
+ * Immich's `thumbnail` rendition, through mydiary's disk cache.
+ * @summary Photo Thumbnail
  */
-export const nextcloudThumbnailImg = (
-    params: NextcloudThumbnailImgParams, options?: AxiosRequestConfig
+export const photoThumbnail = (
+    assetId: string, options?: AxiosRequestConfig
  ): Promise<AxiosResponse<unknown | Blob>> => {
     return axios.get(
-      `/nextcloud/thumbnail_img`,{
+      `/photos/${assetId}/thumbnail`,{
         responseType: 'blob',
-    ...options,
-        params: {...params, ...options?.params},}
+    ...options,}
     );
   }
-export const getNextcloudThumbnailImgUrl = (params: NextcloudThumbnailImgParams,) => {
+export const getPhotoThumbnailUrl = (assetId: string,) => {
 
   return axios.create({
     baseURL: '',
     params: null,
   }).getUri({
-    url: `/nextcloud/thumbnail_img`,
+    url: `/photos/${assetId}/thumbnail`,
     baseURL: '',
-    params,
+
 
   });
 }
@@ -1940,39 +1993,6 @@ export const getOwntracksMapToNoteUrl = (dt: string,
 }
 
 /**
- * Store uploaded originals in Nextcloud (mydiary_uploads/{YYYY}/{MM}/), then
- * run them through the same shrink/database/Joplin pipeline as iPhone photos.
- * @summary Upload Images To Note
- */
-export const uploadImagesToNote = (
-    noteId: string,
-    bodyUploadImagesToNote: BodyUploadImagesToNote,
-    params: UploadImagesToNoteParams, options?: AxiosRequestConfig
- ): Promise<AxiosResponse<MyDiaryImageRead[]>> => {const formData = new FormData();
-bodyUploadImagesToNote.files.forEach(value => formData.append(`files`, value));
-
-    return axios.post(
-      `/images/upload/${noteId}`,
-      formData,{
-    ...options,
-        params: {...params, ...options?.params},}
-    );
-  }
-export const getUploadImagesToNoteUrl = (noteId: string,
-    params: UploadImagesToNoteParams,) => {
-
-  return axios.create({
-    baseURL: '',
-    params: null,
-  }).getUri({
-    url: `/images/upload/${noteId}`,
-    baseURL: '',
-    params,
-
-  });
-}
-
-/**
  * @summary Uploaded Images For Day
  */
 export const uploadedImagesForDay = (
@@ -1996,16 +2016,56 @@ export const getUploadedImagesForDayUrl = (dt: string,) => {
 }
 
 /**
+ * Store one file in Immich as an Upload of the Diary Day `dt`, and add it
+ * to the uploads album. Returns its row, which has no resource until the
+ * photo is added to a note.
+ * @summary Store Upload Route
+ */
+export const storeUpload = (
+    bodyStoreUpload: BodyStoreUpload,
+    params: StoreUploadParams, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<MyDiaryImageRead>> => {const formData = new FormData();
+formData.append(`file`, bodyStoreUpload.file);
+if(bodyStoreUpload.last_modified !== undefined && bodyStoreUpload.last_modified !== null) {
+ formData.append(`last_modified`, bodyStoreUpload.last_modified.toString())
+ }
+
+    return axios.post(
+      `/photos/uploads`,
+      formData,{
+    ...options,
+        params: {...params, ...options?.params},}
+    );
+  }
+export const getStoreUploadUrl = (params: StoreUploadParams,) => {
+
+  return axios.create({
+    baseURL: '',
+    params: null,
+  }).getUri({
+    url: `/photos/uploads`,
+    baseURL: '',
+    params,
+
+  });
+}
+
+/**
  * Capture times of diary photos, for filing into an iPhone Photos album.
  *
- * Returns iPhone-sync photos currently referenced by a Joplin note, newest
- * last. `since` defaults to 14 days ago -- a rolling window rather than a
+ * Returns iPhone Photos currently referenced by a Joplin note, newest last.
+ * `since` defaults to 14 days ago -- a rolling window rather than a
  * high-water mark, because Shortcuts has no durable cross-run state. Re-runs
  * are cheap: the Shortcut's `Album is not Diary` filter makes an already-filed
  * photo a no-op.
  *
- * Manual uploads are excluded on purpose: they may not exist in the phone's
- * library at all.
+ * `offset` is the phone's current UTC offset (`+09:00`) or, better, its
+ * timezone name (`Europe/Paris`). With it, `capture_local` is the capture
+ * instant shown in that zone, which is how Shortcuts renders `Date Created`,
+ * so photos taken in another timezone still match. Without it, `capture_local` is the stored Capture Time.
+ *
+ * Uploads and Library Photos are excluded on purpose: they may not exist in
+ * the phone's library at all.
  * @summary Iphone Capture Times
  */
 export const iphoneCaptureTimes = (
@@ -2031,30 +2091,77 @@ export const getIphoneCaptureTimesUrl = (params?: IphoneCaptureTimesParams,) => 
 }
 
 /**
- * Two-way sync: make the note's images section match `photos` (the full
- * desired list of nextcloud paths, in display order).
- * @summary Sync Note Images Route
+ * Make the note's images section show the photos in `body.photos`
+ * (see `sync_note_images`), on a thread of its own. Watch it with
+ * `photoJob` or its event stream, `GET /photo_jobs/{job_id}/events`.
+ * @summary Start Photo Job
  */
-export const syncNoteImages = (
+export const startPhotoJob = (
     noteId: string,
-    syncNoteImagesBody: string[],
-    params?: SyncNoteImagesParams, options?: AxiosRequestConfig
- ): Promise<AxiosResponse<SyncNoteImages200>> => {
+    startPhotoJobBody: StartPhotoJob, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<PhotoJobRead>> => {
     return axios.post(
-      `/images/sync_note/${noteId}`,
-      syncNoteImagesBody,{
-    ...options,
-        params: {...params, ...options?.params},}
+      `/photo_jobs/${noteId}`,
+      startPhotoJobBody,options
     );
   }
-export const getSyncNoteImagesUrl = (noteId: string,
-    params?: SyncNoteImagesParams,) => {
+export const getStartPhotoJobUrl = (noteId: string,) => {
 
   return axios.create({
     baseURL: '',
     params: null,
   }).getUri({
-    url: `/images/sync_note/${noteId}`,
+    url: `/photo_jobs/${noteId}`,
+    baseURL: '',
+
+
+  });
+}
+
+/**
+ * @summary Read Photo Job
+ */
+export const photoJob = (
+    jobId: string, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<PhotoJobRead>> => {
+    return axios.get(
+      `/photo_jobs/${jobId}`,options
+    );
+  }
+export const getPhotoJobUrl = (jobId: string,) => {
+
+  return axios.create({
+    baseURL: '',
+    params: null,
+  }).getUri({
+    url: `/photo_jobs/${jobId}`,
+    baseURL: '',
+
+
+  });
+}
+
+/**
+ * The note's running job, or else its most recent finished one if that
+ * finished recently; null if neither.
+ * @summary Read Active Photo Job
+ */
+export const activePhotoJob = (
+    params: ActivePhotoJobParams, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<PhotoJobRead | null>> => {
+    return axios.get(
+      `/photo_jobs`,{
+    ...options,
+        params: {...params, ...options?.params},}
+    );
+  }
+export const getActivePhotoJobUrl = (params: ActivePhotoJobParams,) => {
+
+  return axios.create({
+    baseURL: '',
+    params: null,
+  }).getUri({
+    url: `/photo_jobs`,
     baseURL: '',
     params,
 
@@ -3176,18 +3283,20 @@ export type JoplinUpdateNoteResult = AxiosResponse<unknown>
 export type JoplinGcalRefreshPreviewResult = AxiosResponse<GcalRefreshPreviewRead>
 export type JoplinGcalRefreshResult = AxiosResponse<GcalRefreshResult>
 export type JoplinGetInfoAllDaysResult = AxiosResponse<unknown[]>
-export type NextcloudPhotosThumbnailUrlsResult = AxiosResponse<string[]>
-export type NextcloudThumbnailImgResult = AxiosResponse<unknown | Blob>
+export type DayPhotosResult = AxiosResponse<DayPhotoRead[]>
+export type PhotoThumbnailResult = AxiosResponse<unknown | Blob>
 export type OwntracksLocationsForDayResult = AxiosResponse<unknown>
 export type OwntracksTrackForDayResult = AxiosResponse<unknown>
 export type OwntracksDayMapImageResult = AxiosResponse<unknown | Blob>
 export type OwntracksAreasForDayResult = AxiosResponse<unknown>
 export type OwntracksSyncLocationsResult = AxiosResponse<unknown>
 export type OwntracksMapToNoteResult = AxiosResponse<unknown>
-export type UploadImagesToNoteResult = AxiosResponse<MyDiaryImageRead[]>
 export type UploadedImagesForDayResult = AxiosResponse<MyDiaryImageRead[]>
+export type StoreUploadResult = AxiosResponse<MyDiaryImageRead>
 export type IphoneCaptureTimesResult = AxiosResponse<IPhoneCaptureRead[]>
-export type SyncNoteImagesResult = AxiosResponse<SyncNoteImages200>
+export type StartPhotoJobResult = AxiosResponse<PhotoJobRead>
+export type PhotoJobResult = AxiosResponse<PhotoJobRead>
+export type ActivePhotoJobResult = AxiosResponse<PhotoJobRead | null>
 export type CreatePerformSongResult = AxiosResponse<PerformSongRead>
 export type ReadPerformSongsListResult = AxiosResponse<PerformSongRead[]>
 export type PerformSongCountResult = AxiosResponse<number>

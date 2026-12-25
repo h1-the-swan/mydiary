@@ -1,3 +1,4 @@
+import functools
 import os
 from datetime import datetime, date
 import requests
@@ -7,13 +8,14 @@ import re
 import secrets
 import threading
 import pendulum
-from typing import Dict, List, Literal, Optional, Set, Tuple, Union, Any
+from typing import Any, Callable, ContextManager, Dict, List, Literal, Optional, Set, Tuple, Union
 from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi import (
     Depends,
     FastAPI,
     File,
+    Form,
     Header,
     HTTPException,
     Query,
@@ -21,7 +23,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi import BackgroundTasks, Body
 from dataclasses import asdict
 import pydantic
@@ -48,6 +50,7 @@ from .diary_note import (
     words_of,
 )
 from .joplin_port import HttpJoplin, JoplinPort
+from .photo_jobs import JobAlreadyRunning, PhotoJob, PhotoJobRegistry
 from .db import Session, engine, select, func, get_db_status
 from .tags import (
     ENTITY_KINDS,
@@ -105,7 +108,17 @@ from .models import (
     PracticeRunBase,
     PracticeRun,
 )
-from .nextcloud_connector import MyDiaryNextcloud
+from .immich_port import (
+    AssetId,
+    AssetNotFound,
+    HttpImmich,
+    ImmichError,
+    ImmichPort,
+    MediaNotReady,
+    PermissionDenied,
+    immich_from_env,
+)
+from .photo_source import PhotoKind
 from . import spelling_bee
 from . import songs
 from . import lrclib_connector
@@ -118,7 +131,7 @@ from .spotify_connector import (
     normalize_spotify_id,
 )
 from .pocket_connector import MyDiaryPocket
-from .core import get_last_timezone
+from .core import diary_day_start as _diary_day, get_last_timezone
 from .source_sync import GOOGLE_CALENDAR, SourceSyncFailed, sync_sources
 from .gcal_refresh import (
     CalendarSource,
@@ -361,11 +374,12 @@ class IPhoneCaptureRead(SQLModel):
     # UTC, or leaving the microseconds on (they hold the camera counter, see
     # below) would each break every match.
     capture_local: str
-    # The 4-digit counter the Nextcloud filename ends with, e.g. "4230" from
-    # IMG_4230. A hint for debugging only -- it is not monotonic and not unique
-    # across sources -- and None when the filename doesn't end in digits.
+    # The camera's 4-digit counter from the original filename, e.g. "4230"
+    # from "26-07-15 18-33-23 4230" or IMG_4230. A hint for debugging only --
+    # it is not monotonic and not unique across sources -- and None when the
+    # filename holds no counter.
     img_number: Optional[str] = None
-    nextcloud_path: str
+    asset_id: str
 
 
 class DogRead(DogBase):
@@ -522,17 +536,37 @@ def parse_dt(dt: str, tz: str = "local") -> pendulum.DateTime:
     return pendulum.parse(dt, tz=tz)
 
 
-def img_number_from_nextcloud_path(nextcloud_path: str) -> Optional[str]:
-    """Trailing camera counter from a Nextcloud auto-upload filename.
+_UTC_OFFSET = re.compile(r"([+-])(\d{2}):?(\d{2})?")
 
-    "H1phone_sync/2026/07/26-07-15%2018-33-23%204230.jpg" -> "4230".
-    None when the stem doesn't end in four digits -- filenames like
-    "23-12-10 11-38-04 zed_" do occur (see
-    MyDiaryNextcloud.parse_datetime_from_filepath, which pads them to 0000).
+
+def parse_phone_zone(offset: str) -> Union[pendulum.FixedTimezone, pendulum.Timezone]:
+    """The phone's timezone as the Shortcut sends it: a UTC offset (`+09:00`,
+    `-0400`, `+05`, `Z`) or an IANA name (`Europe/Paris`).
+
+    A name is better: Shortcuts renders each photo's date with the zone's DST
+    rules for that date, which a fixed offset gets wrong for photos from
+    before a DST switch. A leading space counts as `+`, because an unescaped
+    `+` in a query string decodes to a space. ValueError for anything else,
+    or beyond ±14:00.
     """
-    stem = Path(requests.utils.unquote(nextcloud_path)).stem
-    tail = stem[-4:]
-    return tail if tail.isnumeric() else None
+    text = offset.strip()
+    if "/" in text:
+        try:
+            return pendulum.timezone(text)
+        except ValueError:  # pendulum's InvalidTimezone
+            raise ValueError(f"not a UTC offset or timezone name: {offset!r}")
+    if text.upper() == "Z":
+        return pendulum.FixedTimezone(0)
+    if offset[:1] == " " and text[:1].isdigit():
+        text = "+" + text
+    m = _UTC_OFFSET.fullmatch(text)
+    if not m:
+        raise ValueError(f"not a UTC offset or timezone name: {offset!r}")
+    sign, hours, minutes = m[1], int(m[2]), int(m[3] or 0)
+    seconds = hours * 3600 + minutes * 60
+    if minutes >= 60 or seconds > 14 * 3600:
+        raise ValueError(f"not a UTC offset or timezone name: {offset!r}")
+    return pendulum.FixedTimezone(-seconds if sign == "-" else seconds)
 
 
 def require_api_token(x_api_key: str = Header(default="")):
@@ -562,6 +596,31 @@ def open_joplin_port():
 def get_joplin_port():
     with open_joplin_port() as joplin:
         yield joplin
+
+
+@functools.lru_cache(maxsize=1)
+def _app_immich() -> HttpImmich:
+    # one for the app: its HTTP client is thread-safe and reuses connections
+    return immich_from_env()
+
+
+def get_immich() -> ImmichPort:
+    try:
+        return _app_immich()
+    except ImmichError as e:
+        raise HTTPException(status_code=502, detail=f"Immich is unavailable: {e}")
+
+
+@contextmanager
+def _immich_errors():
+    """Immich failures as HTTP errors: an asset Immich doesn't have, or a
+    rendition it hasn't generated yet, is 404; anything else is 502."""
+    try:
+        yield
+    except (AssetNotFound, MediaNotReady) as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ImmichError as e:
+        raise HTTPException(status_code=502, detail=f"Immich request failed: {e}")
 
 
 def get_gcal() -> CalendarSource:
@@ -1522,63 +1581,70 @@ def joplin_get_info_all_days(
     return data
 
 
-# def _modify_filepath(filepath):
-#     filepath = filepath.split("/")[-4:]
-#     filepath = "/".join(filepath)
-#     return filepath
+class DayPhotoRead(SQLModel):
+    asset_id: str
+    kind: PhotoKind
+    # local wall-clock time, naive (Immich's localDateTime)
+    capture_time: Optional[datetime] = None
+    is_favorite: bool
 
 
 @app.get(
-    "/nextcloud/thumbnails/{dt}",
-    operation_id="nextcloudPhotosThumbnailUrls",
-    response_model=List[str],
+    "/photos/day/{dt}",
+    operation_id="dayPhotos",
+    response_model=List[DayPhotoRead],
 )
-def nextcloud_photos_thumbnails_url(dt: str):
-    if dt == "today":
-        dt = pendulum.today()
-    elif dt == "yesterday":
-        dt = pendulum.yesterday()
-    else:
-        dt = pendulum.parse(dt)
+def day_photos_route(
+    dt: str,
+    tz: str = "infer",
+    session: Session = Depends(get_session),
+    immich: ImmichPort = Depends(get_immich),
+):
+    """The Diary Day's iPhone and Library Photos in Immich, each photo once
+    (see `immich_photos.day_photos`), oldest first."""
+    from .immich_photos import capture_window, day_photos, known_upload_ids
 
-    mydiary_nextcloud = MyDiaryNextcloud()
-    filepaths = mydiary_nextcloud.get_filepaths_for_day(dt)
-    # urls = [mydiary_nextcloud.get_image_thumbnail_url(fp) for fp in filepaths]
-    # filepaths = [_modify_filepath(filepath) for filepath in filepaths]
-    return filepaths
-
-
-# @app.get(
-#     "/nextcloud/thumbnail_dims",
-#     operation_id="getNextcloudPhotosThumbnailDims",
-#     response_model=Tuple[int, int],
-# )
-# def get_nextcloud_thumbnail_dims(url: str):
-#     if not url:
-#         return (0, 0)
-#     mydiary_nextcloud = MyDiaryNextcloud()
-#     return mydiary_nextcloud.get_image_thumbnail_dimensions(url)
+    with _immich_errors():
+        photos = day_photos(
+            immich,
+            capture_window(dt, session, tz),
+            known_upload_ids(session),
+            session,
+            owner_id=immich.owner_id(),
+        )
+    return [
+        DayPhotoRead(
+            asset_id=p.asset.id,
+            kind=p.kind,
+            capture_time=p.asset.local_capture_time,
+            is_favorite=p.asset.is_favorite,
+        )
+        for p in photos
+    ]
 
 
 @app.get(
-    "/nextcloud/thumbnail_img",
-    operation_id="nextcloudThumbnailImg",
-    # Set what the media type will be in the autogenerated OpenAPI specification.
-    # fastapi.tiangolo.com/advanced/additional-responses/#additional-media-types-for-the-main-response
-    responses={200: {"content": {"image/png": {}}}},
+    "/photos/{asset_id}/thumbnail",
+    operation_id="photoThumbnail",
+    # the media type for the OpenAPI schema
+    responses={200: {"content": {"image/webp": {}}}},
 )
-async def get_nextcloud_image(url: str, request: Request):
+def photo_thumbnail(
+    asset_id: AssetId, request: Request, immich: ImmichPort = Depends(get_immich)
+):
+    """Immich's `thumbnail` rendition, through mydiary's disk cache."""
     from . import thumbnail_cache
 
-    key = thumbnail_cache.cache_key(url)
+    size = "thumbnail"
+    key = thumbnail_cache.cache_key(asset_id, size)
     etag = f'"{key}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304)
 
     image_bytes = thumbnail_cache.get_cached(key)
     if image_bytes is None:
-        mydiary_nextcloud = MyDiaryNextcloud()
-        image_bytes = await mydiary_nextcloud.aget_image_thumbnail(url)
+        with _immich_errors():
+            image_bytes = immich.thumbnail(asset_id, size)
         thumbnail_cache.store(key, image_bytes)
     return Response(
         content=image_bytes,
@@ -1588,27 +1654,6 @@ async def get_nextcloud_image(url: str, request: Request):
             "Cache-Control": "private, max-age=31536000, immutable",
         },
     )
-
-
-def _diary_day(dt: str, tz: str, session: Session) -> pendulum.DateTime:
-    """Resolve a day string to a timezone-aware start-of-day.
-
-    Callers default to "infer" (the diary's timezone that day) rather than
-    "local": the container runs on UTC, and the day boundary decides what goes
-    on a map or into a note's Spotify and calendar sections.
-    """
-    if tz == "infer":
-        try:
-            tz = get_last_timezone(dt, session=session)
-        except (AttributeError, TypeError):
-            # no TimeZoneChange rows recorded yet
-            logger.warning("could not infer timezone; falling back to local")
-            tz = "local"
-    if dt == "today":
-        return pendulum.today(tz=tz)
-    if dt == "yesterday":
-        return pendulum.yesterday(tz=tz)
-    return pendulum.parse(dt, tz=tz)
 
 
 def _track_params(
@@ -1832,66 +1877,6 @@ def owntracks_map_to_note(
     return {"result": result, "num_maps": num_maps}
 
 
-@app.post(
-    "/images/upload/{note_id}",
-    operation_id="uploadImagesToNote",
-    response_model=List[MyDiaryImageRead],
-)
-def upload_images_to_note(
-    *,
-    session: Session = Depends(get_session),
-    note_id: str,
-    dt: str,
-    files: List[UploadFile] = File(...),
-    joplin: JoplinPort = Depends(get_joplin_port),
-):
-    """Store uploaded originals in Nextcloud (mydiary_uploads/{YYYY}/{MM}/), then
-    run them through the same shrink/database/Joplin pipeline as iPhone photos."""
-    from .image_sync import UPLOADS_BASEDIR, sync_note_images
-
-    diary_date = pendulum.parse(dt).date()
-    mydiary_nextcloud = MyDiaryNextcloud()
-    target_dir = f"{UPLOADS_BASEDIR}/{diary_date.year}/{diary_date.month:02d}"
-    mydiary_nextcloud.mkdirs(target_dir)
-
-    upload_paths = []
-    for f in files:
-        filename = Path(f.filename or "").name
-        if not filename:
-            raise HTTPException(status_code=400, detail="upload has no filename")
-        stem, ext = os.path.splitext(filename)
-        candidate = filename
-        suffix = 0
-        while mydiary_nextcloud.file_exists(
-            f"{target_dir}/{requests.utils.quote(candidate)}"
-        ):
-            suffix += 1
-            candidate = f"{stem}-{suffix}{ext}"
-        nextcloud_path = f"{target_dir}/{requests.utils.quote(candidate)}"
-        mydiary_nextcloud.upload_file(nextcloud_path, f.file.read())
-        upload_paths.append(nextcloud_path)
-
-    # add the new uploads to the note alongside whatever is already there
-    try:
-        sync_note_images(
-            session=session,
-            joplin=joplin,
-            mydiary_nextcloud=mydiary_nextcloud,
-            note_id=note_id,
-            desired_paths=upload_paths,
-            diary_date=diary_date,
-            keep_existing=True,
-        )
-    except LookupError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    return [
-        session.exec(
-            select(MyDiaryImage).where(MyDiaryImage.nextcloud_path == path)
-        ).one()
-        for path in upload_paths
-    ]
-
-
 @app.get(
     "/images/uploads/{dt}",
     operation_id="uploadedImagesForDay",
@@ -1906,6 +1891,60 @@ def uploaded_images_for_day(dt: str, session: Session = Depends(get_session)):
     ).all()
 
 
+@app.post(
+    "/photos/uploads",
+    operation_id="storeUpload",
+    response_model=MyDiaryImageRead,
+)
+def store_upload_route(
+    *,
+    dt: str,
+    file: UploadFile = File(...),
+    # the browser's File.lastModified, in ms since the epoch
+    last_modified: Optional[int] = Form(default=None),
+    session: Session = Depends(get_session),
+    immich: ImmichPort = Depends(get_immich),
+):
+    """Store one file in Immich as an Upload of the Diary Day `dt`, and add it
+    to the uploads album. Returns its row, which has no resource until the
+    photo is added to a note."""
+    from .immich_photos import StoredAsAnotherKind, store_upload
+
+    filename = Path(file.filename or "").name
+    if not filename:
+        raise HTTPException(status_code=400, detail="upload has no filename")
+    file_time = (
+        pendulum.from_timestamp(last_modified / 1000)
+        if last_modified is not None
+        else None
+    )
+    try:
+        with _immich_errors():
+            try:
+                return store_upload(
+                    session,
+                    immich,
+                    file.file.read(),
+                    filename,
+                    pendulum.parse(dt).date(),
+                    file_time=file_time,
+                )
+            except PermissionDenied as e:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"This app's Immich API key can't store uploads ({e}). "
+                    "A worktree's key is read-only on purpose.",
+                )
+    except StoredAsAnotherKind as e:
+        kind = {PhotoKind.IPHONE: "an iPhone Photo", PhotoKind.LIBRARY: "a Library Photo"}.get(
+            e.kind, "another Photo"
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=f"{filename} is already in Immich as {kind}; pick it from that tab instead.",
+        )
+
+
 @app.get(
     "/images/iphone_captures",
     operation_id="iphoneCaptureTimes",
@@ -1915,71 +1954,230 @@ def uploaded_images_for_day(dt: str, session: Session = Depends(get_session)):
 def iphone_capture_times(
     *,
     session: Session = Depends(get_session),
+    immich: ImmichPort = Depends(get_immich),
     since: Optional[str] = None,
+    offset: Optional[str] = None,
 ):
     """Capture times of diary photos, for filing into an iPhone Photos album.
 
-    Returns iPhone-sync photos currently referenced by a Joplin note, newest
-    last. `since` defaults to 14 days ago -- a rolling window rather than a
+    Returns iPhone Photos currently referenced by a Joplin note, newest last.
+    `since` defaults to 14 days ago -- a rolling window rather than a
     high-water mark, because Shortcuts has no durable cross-run state. Re-runs
     are cheap: the Shortcut's `Album is not Diary` filter makes an already-filed
     photo a no-op.
 
-    Manual uploads are excluded on purpose: they may not exist in the phone's
-    library at all.
+    `offset` is the phone's current UTC offset (`+09:00`) or, better, its
+    timezone name (`Europe/Paris`). With it, `capture_local` is the capture
+    instant shown in that zone, which is how Shortcuts renders `Date Created`,
+    so photos taken in another timezone still match. Without it, `capture_local` is the stored Capture Time.
+
+    Uploads and Library Photos are excluded on purpose: they may not exist in
+    the phone's library at all.
     """
+    from .photo_dedupe import img_number
+
+    phone_zone = None
+    if offset is not None:
+        try:
+            phone_zone = parse_phone_zone(offset)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
     if since is None:
         since_dt = pendulum.now().subtract(days=14).start_of("day").naive()
     else:
         since_dt = pendulum.parse(since).start_of("day").naive()
     images = session.exec(
         select(MyDiaryImage)
-        .where(MyDiaryImage.nextcloud_path.like("H1phone_sync/%"))
+        .where(MyDiaryImage.kind == PhotoKind.IPHONE)
+        .where(MyDiaryImage.immich_asset_id != None)  # noqa: E711
         .where(MyDiaryImage.joplin_resource_id != None)  # noqa: E711
         .where(MyDiaryImage.created_at >= since_dt)
         .order_by(MyDiaryImage.created_at)
     ).all()
+    instants = _capture_instants(immich, images) if phone_zone is not None and images else {}
+
+    def capture_local(img: MyDiaryImage) -> datetime:
+        instant = instants.get(img.immich_asset_id)
+        if instant is None:
+            # no offset given, or Immich has lost the asset
+            return img.created_at
+        return pendulum.instance(instant).in_timezone(phone_zone)
+
     return [
         IPhoneCaptureRead(
             # strftime, not .isoformat(): isoformat() would emit the
-            # microseconds, which hold the camera counter rather than real
-            # sub-second precision and would break the Shortcut's match.
-            capture_local=img.created_at.strftime("%Y-%m-%dT%H:%M:%S"),
-            img_number=img_number_from_nextcloud_path(img.nextcloud_path),
-            nextcloud_path=img.nextcloud_path,
+            # microseconds and the offset, either of which breaks the
+            # Shortcut's match.
+            capture_local=capture_local(img).strftime("%Y-%m-%dT%H:%M:%S"),
+            img_number=img_number(img.name) if img.name else None,
+            asset_id=img.immich_asset_id,
         )
         for img in images
     ]
 
 
+def _capture_instants(immich: ImmichPort, images: List[MyDiaryImage]) -> Dict[str, datetime]:
+    """Asset id -> capture instant, from one Immich search around the rows'
+    Capture Times. These are wall-clock times in the capture timezone, so a
+    day's margin either side covers every UTC offset."""
+    times = [img.created_at for img in images]
+    margin = pendulum.duration(days=1)
+    with _immich_errors():
+        assets = immich.list_assets(
+            taken_after=pendulum.instance(min(times), tz="UTC") - margin,
+            taken_before=pendulum.instance(max(times), tz="UTC") + margin,
+        )
+    wanted = {img.immich_asset_id for img in images}
+    return {a.id: a.captured_at for a in assets if a.id in wanted and a.captured_at is not None}
+
+
+def _immich_photo_source(session: Session, immich: ImmichPort):
+    from .immich_photos import ImmichPhotoSource, known_upload_ids
+
+    return ImmichPhotoSource(immich, known_upload_ids(session), owner_id=immich.owner_id())
+
+
+_photo_jobs = PhotoJobRegistry()
+
+
+def get_photo_jobs() -> PhotoJobRegistry:
+    return _photo_jobs
+
+
+def get_job_session_factory() -> Callable[[], ContextManager[Session]]:
+    """How a Photo Job opens its own session. The request's session closes
+    when the response is sent, long before the job ends."""
+    return lambda: Session(engine)
+
+
+def get_job_joplin_factory() -> Callable[[], ContextManager[JoplinPort]]:
+    """How a Photo Job opens its own Joplin port, for the same reason."""
+    return open_joplin_port
+
+
+class StartPhotoJob(SQLModel):
+    photos: List[AssetId]  # the desired Immich asset ids
+    keep_existing: bool = False
+    dt: Optional[str] = None
+
+
+class PhotoProgressRead(SQLModel):
+    asset_id: str
+    state: str
+    fraction: float
+    reason: Optional[str] = None
+
+
+class PhotoJobRead(SQLModel):
+    id: str
+    note_id: str
+    # the request that started it, for Retry
+    desired_ids: List[str]
+    keep_existing: bool
+    dt: Optional[str] = None
+    status: str
+    error: Optional[str] = None
+    photos: List[PhotoProgressRead]
+    # filled in when the job finishes
+    added: List[str]
+    removed: List[str]
+    started_at: str
+    finished_at: Optional[str] = None
+
+
 @app.post(
-    "/images/sync_note/{note_id}",
-    operation_id="syncNoteImages",
-    response_model=dict,
+    "/photo_jobs/{note_id}",
+    operation_id="startPhotoJob",
+    response_model=PhotoJobRead,
+    responses={409: {"description": "the note already has a running job; detail.job_id names it"}},
 )
-def sync_note_images_route(
+def start_photo_job(
     *,
-    session: Session = Depends(get_session),
     note_id: str,
-    photos: List[str],
-    dt: Optional[str] = None,
-    joplin: JoplinPort = Depends(get_joplin_port),
+    body: StartPhotoJob,
+    jobs: PhotoJobRegistry = Depends(get_photo_jobs),
+    open_session: Callable[[], ContextManager[Session]] = Depends(get_job_session_factory),
+    open_joplin: Callable[[], ContextManager[JoplinPort]] = Depends(get_job_joplin_factory),
+    immich: ImmichPort = Depends(get_immich),
 ):
-    """Two-way sync: make the note's images section match `photos` (the full
-    desired list of nextcloud paths, in display order)."""
+    """Make the note's images section show the photos in `body.photos`
+    (see `sync_note_images`), on a thread of its own. Watch it with
+    `photoJob` or its event stream, `GET /photo_jobs/{job_id}/events`."""
     from .image_sync import sync_note_images
 
+    diary_date = pendulum.parse(body.dt).date() if body.dt else None
+
+    def run(job: PhotoJob) -> dict:
+        with open_session() as session, open_joplin() as joplin:
+            return sync_note_images(
+                session=session,
+                joplin=joplin,
+                photo_source=_immich_photo_source(session, immich),
+                note_id=note_id,
+                desired_ids=body.photos,
+                diary_date=diary_date,
+                keep_existing=body.keep_existing,
+                progress=job.report,
+            )
+
+    job = PhotoJob(
+        note_id=note_id,
+        desired_ids=list(body.photos),
+        keep_existing=body.keep_existing,
+        dt=body.dt,
+    )
     try:
-        return sync_note_images(
-            session=session,
-            joplin=joplin,
-            mydiary_nextcloud=MyDiaryNextcloud(),
-            note_id=note_id,
-            desired_paths=photos,
-            diary_date=pendulum.parse(dt).date() if dt else None,
+        jobs.start(job, run)
+    except JobAlreadyRunning as e:
+        raise HTTPException(
+            status_code=409, detail={"message": str(e), "job_id": e.job.id}
         )
-    except LookupError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    return job.snapshot()
+
+
+@app.get("/photo_jobs/{job_id}", operation_id="photoJob", response_model=PhotoJobRead)
+def read_photo_job(*, job_id: str, jobs: PhotoJobRegistry = Depends(get_photo_jobs)):
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="no such photo job, or it finished a while ago")
+    return job.snapshot()
+
+
+@app.get(
+    "/photo_jobs",
+    operation_id="activePhotoJob",
+    response_model=Optional[PhotoJobRead],
+)
+def read_active_photo_job(*, note_id: str, jobs: PhotoJobRegistry = Depends(get_photo_jobs)):
+    """The note's running job, or else its most recent finished one if that
+    finished recently; null if neither."""
+    job = jobs.for_note(note_id)
+    return job.snapshot() if job is not None else None
+
+
+def _sse(event: str, data: Optional[dict]) -> str:
+    if data is None:
+        # a comment line, which EventSource ignores; it keeps proxies from
+        # timing the stream out while nothing changes
+        return f": {event}\n\n"
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.get("/photo_jobs/{job_id}/events", include_in_schema=False)
+def photo_job_events(*, job_id: str, jobs: PhotoJobRegistry = Depends(get_photo_jobs)):
+    """Server-sent events: a `snapshot`, then a `photo` per change, then
+    `end` with the final snapshot. Left out of the OpenAPI schema: the
+    frontend reads it with EventSource, not the generated client."""
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="no such photo job, or it finished a while ago")
+    return StreamingResponse(
+        (_sse(event, data) for event, data in job.events()),
+        media_type="text/event-stream",
+        # X-Accel-Buffering turns off nginx's buffering, so each event goes
+        # out as it happens
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _spotify_id_error(msg: str) -> HTTPException:

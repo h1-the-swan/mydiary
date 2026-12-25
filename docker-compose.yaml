@@ -33,10 +33,16 @@ services:
       - JOPLIN_BASE_URL=http://host.docker.internal:41200
       # the owntracks recorder runs in its own compose project on the host
       - OWNTRACKS_RECORDER_URL=http://host.docker.internal:8083
+      # Immich runs in its own compose project; reach its server over its
+      # Docker network (joined below), so photo traffic never leaves the box
+      - IMMICH_URL=http://immich_server:2283
     extra_hosts:
       # Docker Desktop provides this name automatically; a native Linux Docker
       # Engine does not, so map it explicitly for JOPLIN_BASE_URL above.
       - "host.docker.internal:host-gateway"
+    networks:
+      - default
+      - immich
     # command: ["main:app", "--host", "0.0.0.0", "--reload"]
   mydiary-vuetify:
     build: ./mydiary-vuetify
@@ -124,3 +130,8 @@ volumes:
 
 networks:
   proxy-tier:
+  # Immich's own network, created by its compose project, which must be up
+  # first: compose refuses to start the backend if this network is missing
+  immich:
+    external: true
+    name: immich_default
