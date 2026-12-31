@@ -12,7 +12,7 @@ docker compose exec mydiary-vuetify npm run lint
 docker compose exec mydiary-vuetify npm test    # vitest: the *.test.ts files under src/
 ```
 
-`npm run lint` only reports; `npm run lint:fix` applies eslint's fixes to the files. `lint` reports pre-existing `no-unused-vars` errors. Compare counts before and after a change rather than expecting a clean run.
+`npm run lint` only reports; `npm run lint:fix` applies eslint's fixes to the files. A clean checkout has no lint errors, so fix any that a change introduces.
 
 ## Frontend dependencies
 

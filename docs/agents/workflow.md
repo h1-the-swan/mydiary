@@ -133,10 +133,6 @@ docker compose exec mydiary-vuetify npm run build
 
 A change to docs alone needs none of them. Say so in the proposal instead.
 
-`npm run lint` already reports some old errors (see
-[dev-commands.md](../dev-commands.md#frontend-lint-and-build)), so compare its
-count with main's.
-
 After the merge, follow [After merging one back](../worktrees.md#after-merging-one-back):
 migrate the primary database if the branch added a migration, and rebuild the
 frontend container if dependencies changed. Then close the feature out in the

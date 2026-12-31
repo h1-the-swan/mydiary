@@ -59,7 +59,7 @@ import { PerformSongRead } from '@/api';
 import { md } from '@/markdown';
 import TagChips from '@/components/TagChips.vue';
 import { fromDateStr } from '@/util';
-const props = defineProps<{
+defineProps<{
   performSong?: PerformSongRead;
   imageUrl?: string;
 }>();
