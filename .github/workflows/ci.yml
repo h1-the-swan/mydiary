@@ -1,0 +1,81 @@
+# Backend tests, and the frontend's lint, tests and build. Nothing here uses a
+# secret, so it runs the same on Dependabot's pull requests, which can't
+# read the repo's Actions secrets.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # a newer push to a PR replaces the run in progress; a run in progress on
+  # main is left to finish
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./backend
+          load: true
+          tags: mydiary-backend:ci
+          cache-from: type=gha
+          # a cache that can't be saved only makes the next build slower
+          cache-to: type=gha,ignore-error=true
+      # The values are placeholders: some tests check that a setting exists, and
+      # the Spotify client won't start without its own. No test in the default
+      # run calls a real service, and the container has no network to do it with.
+      - name: Test
+        run: >
+          docker run --rm --network none
+          -e GOOGLECALENDAR_TOKEN_CACHE=/tmp/placeholder.json
+          -e JOPLIN_AUTH_TOKEN=placeholder
+          -e NEXTCLOUD_URL=http://nextcloud.invalid
+          -e NEXTCLOUD_PASSWORD=placeholder
+          -e SPOTIPY_CLIENT_ID=placeholder
+          -e SPOTIPY_CLIENT_SECRET=placeholder
+          -e SPOTIPY_REDIRECT_URI=http://127.0.0.1/callback
+          mydiary-backend:ci -m pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: mydiary-vuetify
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          # keep in step with VARIANT in mydiary-vuetify/Dockerfile
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mydiary-vuetify/package-lock.json
+      - name: Install
+        id: install
+        run: npm ci
+      # once the install works, each check runs even if an earlier one failed, so
+      # one run shows them all
+      - name: Lint
+        run: npm run lint
+      - name: Test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm test
+      - name: Build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run build

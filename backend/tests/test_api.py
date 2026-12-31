@@ -1956,3 +1956,25 @@ class TestDayRoutes:
         assert "timezone: Pacific/Auckland" in body
         assert "Water the ferns" in body
         assert synced == []
+
+    def test_preview_takes_the_pocket_cutoff_from_the_request_session(
+        self, client: TestClient, session: Session, diary_tz
+    ):
+        preview = "/day/2031-03-10/new_note_preview"
+        assert "## Pocket articles" not in client.get(preview).json()
+
+        # later than any article the app's own database could hold
+        session.add(
+            PocketArticle(
+                id=1,
+                given_title="Repotting ferns",
+                resolved_title="Repotting ferns",
+                url="https://example.com/ferns",
+                favorite=False,
+                status=PocketStatusEnum.UNREAD,
+                time_added=datetime(2031, 3, 12),
+            )
+        )
+        session.commit()
+
+        assert "## Pocket articles" in client.get(preview).json()

@@ -81,7 +81,7 @@ def test_mydiary_day_from_loaded_db(day: MyDiaryDay, loaded_db: Session):
     assert len(day.pocket_articles) > 0
     assert len(day.spotify_tracks) > 0
     assert day.words is not None
-    md = day.init_markdown()
+    md = day.init_markdown(session=loaded_db)
     assert md.startswith("# Oct 19, 2024")
     assert "Test words." in md
 

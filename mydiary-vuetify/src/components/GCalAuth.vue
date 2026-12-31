@@ -54,8 +54,7 @@
 import Axios from 'axios'
 Axios.defaults.baseURL = '/api'
 import { checkGCalAuth, getGCalAuthUrl, refreshGCalToken } from '@/api'
-import { ref, onMounted, computed } from 'vue'
-const loading = ref(false)
+import { ref, onMounted } from 'vue'
 const dialog = ref(false)
 const credentialsValid = ref<boolean>()
 const authUrl = ref('')

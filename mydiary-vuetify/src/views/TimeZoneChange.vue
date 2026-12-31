@@ -40,7 +40,6 @@ import { DatePicker } from 'v-calendar'
 import 'v-calendar/style.css'
 import {
     createTimeZoneChange,
-    readTimeZoneChangeList,
     TimeZoneChange,
 } from '@/api'
 const dt = ref(new Date())

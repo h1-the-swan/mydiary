@@ -12,7 +12,13 @@ docker compose exec mydiary-vuetify npm run lint
 docker compose exec mydiary-vuetify npm test    # vitest: the *.test.ts files under src/
 ```
 
-`npm run lint` only reports; `npm run lint:fix` applies eslint's fixes to the files. `lint` reports pre-existing `no-unused-vars` errors. Compare counts before and after a change rather than expecting a clean run.
+`npm run lint` only reports; `npm run lint:fix` applies eslint's fixes to the files. A clean checkout has no lint errors, so fix any that a change introduces.
+
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request and on every push to main. It builds the backend image and runs the default pytest selection in it, and runs the frontend's lint, tests and build.
+
+It uses no secrets and doesn't have the app's database. The backend tests run without network access, and the settings some of them look for get placeholder values in the workflow file. A new default-run test that needs another setting needs a placeholder there too. A test that calls a real service gets the `external_api` marker, which the default run leaves out.
 
 ## Frontend dependencies
 
