@@ -15,8 +15,8 @@ RUN = RunSummary("Paper Lanterns", "ukulele", ["Bridge"], DT.add(hours=20))
 
 @pytest.fixture(autouse=True)
 def no_pocket_db(monkeypatch):
-    # init_markdown asks the real database for the Pocket cutoff; these days are
-    # well after it either way
+    # without a session, init_markdown reads the Pocket cutoff from the app's
+    # own database; these days are well after it either way
     monkeypatch.setattr(
         "mydiary.pocket_connector.get_pocket_section_cutoff",
         lambda session=None: pendulum.datetime(2025, 7, 8),

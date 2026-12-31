@@ -25,6 +25,7 @@ def test_env_loaded():
     # assert "JOPLIN_BASE_URL" in os.environ
 
 
+@pytest.mark.external_api
 def test_has_token(joplin_client: MyDiaryJoplin):
     assert joplin_client.token is not None
     assert joplin_client.token != ""

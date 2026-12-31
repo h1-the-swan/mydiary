@@ -220,9 +220,10 @@ class MyDiaryDay:
         logger.debug(f"returning note_id: {self.joplin_note_id}")
         return self.joplin_note_id
 
-    def init_markdown(self) -> str:
+    def init_markdown(self, session: Optional[Session] = None) -> str:
         """The body of a new Diary Note for this day, laid out by the section
-        registry."""
+        registry. `session` is where the Pocket cutoff is read from; the
+        default is the app's own database."""
         from .diary_note import new_note_body
         from .pocket_connector import get_pocket_section_cutoff
 
@@ -239,7 +240,7 @@ class MyDiaryDay:
             contents["Location"] = self.owntracks_markdown()
         # Pocket is defunct: entries after the latest Pocket item in the
         # database no longer get a Pocket articles section
-        if self.dt.start_of("day") <= get_pocket_section_cutoff():
+        if self.dt.start_of("day") <= get_pocket_section_cutoff(session=session):
             contents["Pocket articles"] = self.pocket_articles_markdown()
         return new_note_body(preamble, contents)
 
@@ -385,7 +386,7 @@ class MyDiaryDay:
         joplin = self._joplin_port()
         if body is None:
             logger.debug("initializing markdown")
-            body = self.init_markdown()
+            body = self.init_markdown(session=session)
         logger.info(f"creating note: {self.dt.to_date_string()}")
         diary_note = DiaryNote.create(session, joplin, self.dt, body)
         self.joplin_note_id = diary_note.id

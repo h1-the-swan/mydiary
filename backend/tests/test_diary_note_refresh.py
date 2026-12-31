@@ -2,7 +2,7 @@
 """The section registry's template, refresh and creation of a Diary Note."""
 
 import json
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import List
 
@@ -13,7 +13,13 @@ from sqlmodel import Session, select
 from mydiary import pocket_connector
 from mydiary.diary_note import DiaryNote, NoteExists, WordsConflict, new_note_body
 from mydiary.markdown_edits import MarkdownDoc
-from mydiary.models import GoogleCalendarEvent, JoplinNote, MyDiaryWords
+from mydiary.models import (
+    GoogleCalendarEvent,
+    JoplinNote,
+    MyDiaryWords,
+    PocketArticle,
+    PocketStatusEnum,
+)
 from mydiary.mydiary_day import MyDiaryDay, dropped_plays
 from mydiary.spotify_connector import MyDiarySpotify
 from tests.in_memory_joplin import InMemoryJoplin
@@ -39,7 +45,8 @@ def tracks(loaded_db: Session):
 
 @pytest.fixture
 def no_pocket(monkeypatch):
-    # the template asks the app's own database for the Pocket cutoff
+    # without a session, init_markdown reads the Pocket cutoff from the app's
+    # own database
     monkeypatch.setattr(
         pocket_connector,
         "get_pocket_section_cutoff",
@@ -329,6 +336,28 @@ class TestCreate:
             select(MyDiaryWords).where(MyDiaryWords.joplin_note_id == note.id)
         ).one()
         assert words.txt == "Test words."
+
+    def test_takes_the_pocket_cutoff_from_the_given_session(self, db_session: Session):
+        # puts this session's cutoff before the day; the app's own database,
+        # or the fallback for one without articles, would put it after
+        db_session.add(
+            PocketArticle(
+                id=1,
+                given_title="Repotting ferns",
+                resolved_title="Repotting ferns",
+                url="https://example.com/ferns",
+                favorite=False,
+                status=PocketStatusEnum.UNREAD,
+                time_added=datetime(2000, 1, 1),
+            )
+        )
+        db_session.commit()
+        joplin = InMemoryJoplin()
+
+        make_day(joplin).init_joplin_note(session=db_session)
+
+        (note,) = joplin.notes.values()
+        assert "Pocket articles" not in headings(note.body)
 
     def test_posts_a_given_body_as_is(self, db_session: Session):
         joplin = InMemoryJoplin()

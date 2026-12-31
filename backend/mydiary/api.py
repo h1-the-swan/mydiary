@@ -1330,7 +1330,7 @@ def day_new_note_preview(
     """The body a new Diary Note for the day would get, from the database
     as it is. Writes nothing and calls no Source."""
     day = _diary_day(dt, tz, session)
-    return MyDiaryDay.from_dt(day, session=session).init_markdown()
+    return MyDiaryDay.from_dt(day, session=session).init_markdown(session=session)
 
 
 @app.get(
