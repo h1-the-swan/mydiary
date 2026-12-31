@@ -14,6 +14,12 @@ docker compose exec mydiary-vuetify npm test    # vitest: the *.test.ts files un
 
 `npm run lint` only reports; `npm run lint:fix` applies eslint's fixes to the files. A clean checkout has no lint errors, so fix any that a change introduces.
 
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request and on every push to main. It builds the backend image and runs the default pytest selection in it, and runs the frontend's lint, tests and build.
+
+It uses no secrets and doesn't have the app's database. The backend tests run without network access, and the settings some of them look for get placeholder values in the workflow file. A new default-run test that needs another setting needs a placeholder there too. A test that calls a real service gets the `external_api` marker, which the default run leaves out.
+
 ## Frontend dependencies
 
 The `mydiary-vuetify` image installs its npm packages at build time. The container keeps them in an anonymous volume, which is filled from the image when the volume is first created (see the comment on that service in `docker-compose.yaml`). After that, the volume doesn't refresh on its own, even after a rebuild. So whenever `mydiary-vuetify/package.json` or `package-lock.json` changes, rebuild the container and recreate the volume. That includes changes that arrive by pulling or merging a branch.

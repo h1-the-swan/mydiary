@@ -120,9 +120,12 @@ fast-forward. For Isolated and Planned work the track sets the default (see
   `git branch -d` work afterwards. Squash instead when the branch is a single
   commit or mostly `WIP:` noise.
 
-The repo has no CI, so every merge proposal includes these results, run in the
-containers of a stack that is running the branch's code. That is the
-worktree's own stack, or for a Light branch the primary's:
+CI runs the checks below on every PR, and on main when it is pushed (see
+[dev-commands.md](../dev-commands.md#ci)). A branch merged locally reaches
+GitHub only after the merge, so every merge proposal still includes these
+results, run in the containers of a stack that is running the branch's code.
+That is the worktree's own stack, or for a Light branch the primary's. For a
+PR, wait for its CI run and report that result too.
 
 ```sh
 docker compose exec backend python -m pytest -q
