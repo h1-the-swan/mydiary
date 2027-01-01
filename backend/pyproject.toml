@@ -3,7 +3,7 @@ name = "mydiary"
 version = "0.1.0"
 description = ""
 authors = [{ name = "h1-the-swan", email = "jason.portenoy@gmail.com" }]
-requires-python = ">=3.10,<4.0"
+requires-python = ">=3.11.5,<4.0"
 dependencies = [
 	"python-dotenv (>=1.0.0,<2.0.0)",
 	"pydantic (>=2.9.2,<3.0.0)",
@@ -12,7 +12,7 @@ dependencies = [
 	"google-auth-httplib2 (>=0.4.0,<0.5.0)",
 	"google-auth-oauthlib (>=1.0.0,<2.0.0)",
 	"pendulum (>=3.0.0,<4.0.0)",
-	"Pillow (>=12.2.0,<13.0.0)",
+	"Pillow (>=13.0.0,<14.0.0)",
 	"sqlmodel (>=0.0.47,<0.0.48)",
 	"alembic (>=1.14.1,<2.0.0)",
 	"fastapi (>=0.139.2,<0.140.0)",
