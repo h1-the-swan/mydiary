@@ -123,11 +123,13 @@ packages yet. After the merge, pull main in the primary checkout and then:
   docker compose exec backend alembic upgrade head
   ```
 
-- **If the branch changed `nginx-vue/nginx.conf`:** restart the proxy, which
-  reads the file only when it starts.
+- **If the branch changed `nginx-vue/nginx.conf`:** recreate the proxy
+  container. Git replaces the file when it updates it, and the old container
+  stays tied to the replaced one, so `docker compose restart` can fail and
+  leave the app down.
 
   ```sh
-  docker compose restart proxy-vue
+  docker compose up -d --no-deps --force-recreate proxy-vue
   ```
 
 - **If the branch changed `package.json` or `package-lock.json`:** rebuild the
