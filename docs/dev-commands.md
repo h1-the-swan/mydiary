@@ -20,6 +20,36 @@ docker compose exec mydiary-vuetify npm test    # vitest: the *.test.ts files un
 
 It uses no secrets and doesn't have the app's database. The backend tests run without network access, and the settings some of them look for get placeholder values in the workflow file. A new default-run test that needs another setting needs a placeholder there too. A test that calls a real service gets the `external_api` marker, which the default run leaves out.
 
+## Backend dependencies
+
+Poetry must not run on the bind-mounted `backend/` from inside the container, because it would replace the host's `.venv`. Edit the version ranges in `backend/pyproject.toml`, then relock a copy inside the container and write only the lock file back:
+
+```sh
+docker compose run --rm --no-deps -T --entrypoint sh backend -c '
+  mkdir /tmp/lock && cp pyproject.toml poetry.lock /tmp/lock && cd /tmp/lock &&
+  poetry update <packages> --lock && poetry check --lock &&
+  cat poetry.lock > "$OLDPWD/poetry.lock"'
+```
+
+`poetry update <packages> --lock` moves only the named packages and what they need. Use `poetry lock` in its place when only the Python range changed.
+
+The packages are installed when the image is built, so rebuild it after any change to `poetry.lock`, including one that arrives by pulling or merging:
+
+```sh
+docker compose up -d --build backend
+```
+
+## Checking what a lock file change did
+
+`scripts/lock-diff.py` lists every package whose version changed in `poetry.lock` and `package-lock.json`, compared with `HEAD` or the ref you give it. It also warns when `poetry.lock` holds a package at more than one version. That usually happens when the newest version doesn't support every Python in `requires-python`, and the older entry can keep a security alert open.
+
+```sh
+# uncommitted changes
+scripts/lock-diff.py
+# everything on the branch
+scripts/lock-diff.py "$(git merge-base origin/main HEAD)"
+```
+
 ## Frontend dependencies
 
 The `mydiary-vuetify` image installs its npm packages at build time. The container keeps them in an anonymous volume, which is filled from the image when the volume is first created (see the comment on that service in `docker-compose.yaml`). After that, the volume doesn't refresh on its own, even after a rebuild. So whenever `mydiary-vuetify/package.json` or `package-lock.json` changes, rebuild the container and recreate the volume. That includes changes that arrive by pulling or merging a branch.

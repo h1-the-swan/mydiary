@@ -9,7 +9,8 @@ services:
       # (virtualenvs.create false), so the app never touches ./backend/.venv.
       # Do NOT run `poetry install`/`poetry lock` *inside* this container --
       # Poetry would recreate the host's .venv (via this bind mount) as a
-      # broken, root-owned, container-Python venv. Run Poetry on the host.
+      # broken, root-owned, container-Python venv. To change dependencies,
+      # see "Backend dependencies" in docs/dev-commands.md.
       # use timezone information from host machine
       # - /etc/timezone:/etc/timezone:ro
       # - /etc/localtime:/etc/localtime:ro

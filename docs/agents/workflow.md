@@ -138,8 +138,8 @@ A change to docs alone needs none of them. Say so in the proposal instead.
 
 After the merge, follow [After merging one back](../worktrees.md#after-merging-one-back):
 migrate the primary database if the branch added a migration, and rebuild the
-frontend container if dependencies changed. Then close the feature out in the
-tracker and tear the worktree down.
+container of whichever side had its dependencies changed. Then close the
+feature out in the tracker and tear the worktree down.
 
 ## Pushing
 
