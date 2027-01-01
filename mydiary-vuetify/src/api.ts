@@ -561,257 +561,235 @@ export interface TrackSummaryRead {
 }
 
 export type DbStatusParams = {
-more?: boolean;
+  more?: boolean;
 };
 
 export type DbStatus200 = { [key: string]: unknown };
 
 export type RefreshGCalTokenParams = {
-code: string;
+  code: string;
 };
 
 export type ReadGCalEventsParams = {
-offset?: number;
-limit?: number;
+  offset?: number;
+  limit?: number;
 };
 
 export type ReadTagsParams = {
-/**
- * Exact namespace; "" for tags without one
- */
-namespace?: string | null;
-/**
- * Substring of name, slug or namespace
- */
-q?: string | null;
-/**
- * Only tags attached to at least one thing of this kind
- */
-target_type?: string | null;
-offset?: number;
-/**
- * @maximum 5000
- */
-limit?: number;
+  /** Exact namespace; "" for tags without one */
+  namespace?: string | null;
+  /** Substring of name, slug or namespace */
+  q?: string | null;
+  /** Only tags attached to at least one thing of this kind */
+  target_type?: string | null;
+  offset?: number;
+  /** @maximum 5000 */
+  limit?: number;
 };
 
 export type ReadTagByKeyParams = {
-/**
- * namespace:slug, or a bare slug
- */
-key: string;
+  /** namespace:slug, or a bare slug */
+  key: string;
 };
 
 export type SyncTagsParams = {
-/**
- * One day; omit for every note
- */
-dt?: string | null;
-tz?: string;
-/**
- * Re-fetch notes that look unchanged
- */
-force?: boolean;
+  /** One day; omit for every note */
+  dt?: string | null;
+  tz?: string;
+  /** Re-fetch notes that look unchanged */
+  force?: boolean;
 };
 
 export type ReadPocketArticlesParams = {
-offset?: number;
-limit?: number;
-status?: number[] | null;
-/**
- * Tag keys (comma separated)
- */
-tags?: string | null;
-dateMin?: string | null;
-dateMax?: string | null;
-/**
- * Year added (ignored if dateRange is specified)
- */
-year?: number | null;
+  offset?: number;
+  limit?: number;
+  status?: number[] | null;
+  /** Tag keys (comma separated) */
+  tags?: string | null;
+  dateMin?: string | null;
+  dateMax?: string | null;
+  /** Year added (ignored if dateRange is specified) */
+  year?: number | null;
 };
 
 export type ReadSpotifyHistoryParams = {
-offset?: number;
-limit?: number;
+  offset?: number;
+  limit?: number;
 };
 
 export type LookupSpotifyTrackParams = {
-id: string;
+  id: string;
 };
 
 export type SearchSpotifyTracksParams = {
-q: string;
+  q: string;
 };
 
 export type JoplinInitNoteParams = {
-tz?: string;
+  tz?: string;
 };
 
 export type DaySyncSourcesParams = {
-tz?: string;
+  tz?: string;
 };
 
 export type DayNewNotePreviewParams = {
-tz?: string;
+  tz?: string;
 };
 
 export type JoplinGetNoteParams = {
-remove_image_refs?: boolean;
+  remove_image_refs?: boolean;
 };
 
 export type JoplinUpdateNoteParams = {
-tz?: string;
+  tz?: string;
 };
 
 export type JoplinGcalRefreshPreviewParams = {
-tz?: string;
+  tz?: string;
 };
 
 export type JoplinGcalRefreshParams = {
-tz?: string;
+  tz?: string;
 };
 
 export type JoplinGetInfoAllDaysParams = {
-min_dt: string;
-max_dt: string;
+  min_dt: string;
+  max_dt: string;
 };
 
 export type NextcloudThumbnailImgParams = {
-url: string;
+  url: string;
 };
 
 export type OwntracksLocationsForDayParams = {
-tz?: string;
+  tz?: string;
 };
 
 export type OwntracksTrackForDayParams = {
-tz?: string;
-area_threshold_m?: number;
-max_acc?: number;
-stay_radius_m?: number;
-stay_minutes?: number;
-gap_minutes?: number;
-gap_metres?: number;
-dwell_max_kmh?: number;
+  tz?: string;
+  area_threshold_m?: number;
+  max_acc?: number;
+  stay_radius_m?: number;
+  stay_minutes?: number;
+  gap_minutes?: number;
+  gap_metres?: number;
+  dwell_max_kmh?: number;
 };
 
 export type OwntracksDayMapImageParams = {
-tz?: string;
-width?: number;
-height?: number;
-fmt?: string;
-quality?: number;
-panel?: number;
-max_acc?: number;
-stay_radius_m?: number;
-stay_minutes?: number;
-gap_minutes?: number;
-gap_metres?: number;
-dwell_max_kmh?: number;
+  tz?: string;
+  width?: number;
+  height?: number;
+  fmt?: string;
+  quality?: number;
+  panel?: number;
+  max_acc?: number;
+  stay_radius_m?: number;
+  stay_minutes?: number;
+  gap_minutes?: number;
+  gap_metres?: number;
+  dwell_max_kmh?: number;
 };
 
 export type OwntracksAreasForDayParams = {
-tz?: string;
-area_threshold_m?: number;
-max_acc?: number;
-stay_radius_m?: number;
-stay_minutes?: number;
-gap_minutes?: number;
-gap_metres?: number;
-dwell_max_kmh?: number;
+  tz?: string;
+  area_threshold_m?: number;
+  max_acc?: number;
+  stay_radius_m?: number;
+  stay_minutes?: number;
+  gap_minutes?: number;
+  gap_metres?: number;
+  dwell_max_kmh?: number;
 };
 
 export type OwntracksSyncLocationsParams = {
-days_back?: number;
+  days_back?: number;
 };
 
 export type OwntracksMapToNoteParams = {
-tz?: string;
-force?: boolean;
+  tz?: string;
+  force?: boolean;
 };
 
 export type UploadImagesToNoteParams = {
-dt: string;
+  dt: string;
 };
 
 export type IphoneCaptureTimesParams = {
-since?: string | null;
+  since?: string | null;
 };
 
 export type SyncNoteImagesParams = {
-dt?: string | null;
+  dt?: string | null;
 };
 
 export type SyncNoteImages200 = { [key: string]: unknown };
 
 export type ReadPerformSongsListParams = {
-offset?: number;
-limit?: number;
+  offset?: number;
+  limit?: number;
 };
 
 export type ClearSectionLevelOverrideParams = {
-section_key: string;
+  section_key: string;
 };
 
 export type ReadDogsListParams = {
-offset?: number;
-limit?: number;
+  offset?: number;
+  limit?: number;
 };
 
 export type ReadRecipesListParams = {
-offset?: number;
-limit?: number;
+  offset?: number;
+  limit?: number;
 };
 
 export type ReadTimeZoneChangeListParams = {
-offset?: number;
-limit?: number;
+  offset?: number;
+  limit?: number;
 };
 
 export type CreateTimeZoneChangeParams = {
-dt: string;
-tz_before: string;
-tz_after: string;
+  dt: string;
+  tz_before: string;
+  tz_after: string;
 };
 
 export type ReadSpellingBeeMissesListParams = {
-puzzle_date?: string | null;
-offset?: number;
-limit?: number;
+  puzzle_date?: string | null;
+  offset?: number;
+  limit?: number;
 };
 
 export type ReadSpellingBeeWordsListParams = {
-/**
- * @minimum 1
- */
-min_misses?: number;
-offset?: number;
-limit?: number;
+  /** @minimum 1 */
+  min_misses?: number;
+  offset?: number;
+  limit?: number;
 };
 
 export type ReadSpellingBeeHivesListParams = {
-/**
- * @minimum 1
- */
-min_words?: number;
-limit?: number;
+  /** @minimum 1 */
+  min_words?: number;
+  limit?: number;
 };
 
 export type ReadSpellingBeePuzzlesListParams = {
-offset?: number;
-limit?: number;
+  offset?: number;
+  limit?: number;
 };
 
 export type FetchSpellingBeeDefinitionParams = {
-refresh?: boolean;
+  refresh?: boolean;
 };
 
 export type ExperimentalGetSpotifyPlaylistExperimentalGetSpotifyPlaylistGetParams = {
-playlist_id: string;
+  playlist_id: string;
 };
 
 export type ExperimentalGetSpotifyAudioFeaturesExperimentalGetSpotifyAudioFeaturesGetParams = {
-track_id: string;
+  track_id: string;
 };
 
 /**
