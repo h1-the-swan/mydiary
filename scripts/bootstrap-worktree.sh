@@ -63,6 +63,21 @@ EOF
 }
 
 die() { printf '\nerror: %s\n' "$*" >&2; exit 1; }
+
+# Run a command quietly. If it fails, show the end of its output and keep the
+# whole log.
+run_logged() {
+  local what="$1" log
+  shift
+  log="$(mktemp -t mydiary-bootstrap.XXXXXX)"
+  if "$@" >"$log" 2>&1; then
+    rm -f "$log"
+  else
+    printf '\n' >&2
+    tail -n 30 "$log" >&2
+    die "$what failed. Full output: $log"
+  fi
+}
 note() { printf '  %s\n' "$*"; }
 step() { printf '\n==> %s\n' "$*"; }
 
@@ -309,14 +324,12 @@ else
   # create_all() off the SQLModel metadata is the schema's real source, and the
   # stamp afterwards lets future migrations apply normally.
   note "creating the schema from the models..."
-  docker compose run --rm --build backend scripts/init_db.py >/dev/null 2>&1 \
-    || die "creating the schema failed. Try it by hand to see the output:
-       docker compose run --rm backend scripts/init_db.py"
+  run_logged "creating the schema" \
+    docker compose run --rm --build backend scripts/init_db.py
 
   note "stamping it at alembic head..."
-  docker compose run --rm backend -m alembic stamp head >/dev/null 2>&1 \
-    || die "alembic stamp failed. Try it by hand to see the output:
-       docker compose run --rm backend -m alembic stamp head"
+  run_logged "the alembic stamp" \
+    docker compose run --rm backend -m alembic stamp head
 
   note "schema created, no rows"
 fi

@@ -4,6 +4,8 @@ To see a UI change rendered, drive the running app with the Playwright MCP tools
 
 The server resolves a relative `filename` against the root of the session that started it, whichever stack you point the browser at. When you drive a worktree's stack from a session opened in the primary checkout, pass an absolute path under that worktree's `.playwright-mcp/` if you want the files to land there.
 
+After a frontend container is rebuilt, load the page once and wait a few seconds before judging anything. Vite prepares its dependencies on the first load, and until that finishes the console fills with "disallowed MIME type" and "error loading dynamically imported module" errors. Navigate again, then check the page and the console.
+
 ## Setup
 
 The Playwright MCP server must run **Firefox** in an **isolated** context (`--browser firefox --isolated`), not the `@playwright/mcp` default of Chromium. This is set in `.mcp.json` at the repo root, which is gitignored (local machine setup, not shared). If that file is missing or a session is defaulting to Chromium, add this entry under its `mcpServers` key and make sure `"playwright"` is listed in `.claude/settings.local.json`'s `enabledMcpjsonServers`:
