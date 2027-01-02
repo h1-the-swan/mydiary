@@ -26,3 +26,7 @@ Because the check fails closed, an unset token and a broken endpoint look identi
 ## `MYDIARY_ENABLE_SCHEDULER`
 
 Default on; gates the hourly Spotify, OwnTracks and Joplin-note-sync jobs. Only a worktree stack turns it off, via [docker-compose.worktree.yaml](../docker-compose.worktree.yaml); it is not in `backend/.env`.
+
+## `IMMICH_URL` and the Immich network
+
+The backend's compose service joins Immich's Docker network (`immich_default`, declared external in [docker-compose.yaml](../docker-compose.yaml)) and reaches the server as `http://immich_server:2283`. Immich's compose project has to be up before mydiary's, since compose won't start the backend while that network is missing. The `IMMICH_URL` in `backend/.env` only applies to a backend run outside Docker.
