@@ -17,10 +17,7 @@ services:
 
   backend:
     environment:
-      # Both stacks would otherwise run the hourly Spotify and OwnTracks jobs.
-      # The Spotify one is the harmful case: it refreshes the shared
-      # token_cache/spotify.json, and one stack's refresh invalidates the
-      # other's token.
+      # Keep the scheduled jobs to one stack; see docs/worktrees.md.
       - MYDIARY_ENABLE_SCHEDULER=0
     volumes:
       # Mount the primary checkout's token cache, rather than linking it.

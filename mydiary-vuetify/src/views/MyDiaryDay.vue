@@ -24,6 +24,7 @@
             <my-diary-day-date-picker />
             <div class="d-flex align-center flex-wrap ga-2 mt-4">
                 <g-cal-auth />
+                <spotify-login />
                 <v-btn v-if="diaryNoteExists" size="small" @click="gcalRefreshOpen = true">
                     Refresh calendar events
                 </v-btn>
@@ -181,6 +182,7 @@ import {
     SourceStatusRead,
 } from '@/api'
 import GCalAuth from '@/components/GCalAuth.vue'
+import SpotifyLogin from '@/components/SpotifyLogin.vue'
 import GcalRefreshDialog from '@/components/GcalRefreshDialog.vue'
 import MyDiaryDayDatePicker from '@/components/MyDiaryDayDatePicker.vue'
 import PageShell from '@/components/PageShell.vue'

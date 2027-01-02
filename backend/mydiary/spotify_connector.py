@@ -28,7 +28,7 @@ logger = root_logger.getChild(__name__)
 
 import requests
 import spotipy
-from spotipy.oauth2 import SpotifyOAuth, CacheFileHandler, SpotifyOauthError
+from spotipy.oauth2 import SpotifyOauthError
 from spotipy import SpotifyException
 from sqlmodel import SQLModel
 
@@ -40,8 +40,11 @@ from .models import (
     SpotifyTrackAudioFeatures,
 )
 from .db import engine, Session, select
+from .spotify_login import SpotifyLogin, SpotifyLoginStatus, SpotifyUnavailable
 
-scopes = ["user-library-read", "user-read-recently-played", "user-top-read"]
+# Spotify's developer terms ask apps to request only what they use. After adding
+# one, sign in again: a saved login that lacks it is treated as missing.
+scopes = ["user-read-recently-played"]
 
 
 def normalize_spotify_id(s: str) -> str:
@@ -60,10 +63,6 @@ def normalize_spotify_id(s: str) -> str:
 
 class SpotifyTrackNotFound(Exception):
     """Spotify says there is no track with this ID (or the ID isn't a track ID)"""
-
-
-class SpotifyUnavailable(Exception):
-    """Spotify couldn't be asked: network error, auth failure, rate limit, 5xx"""
 
 
 # errors meaning Spotify couldn't be asked, besides SpotifyException. EOFError is
@@ -108,13 +107,9 @@ class MyDiarySpotify:
         if self.sp is None:
             self.sp = spotipy.Spotify()
         if self.sp.auth_manager is None:
-            self.sp.auth_manager = SpotifyOAuth(
+            self.sp.auth_manager = SpotifyLogin(
                 scope=scopes,
-                open_browser=False,
-                requests_timeout=5,
-                cache_handler=CacheFileHandler(
-                    cache_path=os.environ.get("SPOTIFY_TOKEN_CACHE_PATH", None)
-                ),
+                cache_path=os.environ.get("SPOTIFY_TOKEN_CACHE_PATH", None),
             )
 
         self.context_cache = {}
@@ -152,6 +147,15 @@ class MyDiarySpotify:
         cache_handler = getattr(self.sp.auth_manager, "cache_handler", None)
         if cache_handler is not None and cache_handler.get_cached_token() is None:
             raise SpotifyUnavailable("no cached Spotify token")
+
+    def login_status(self) -> SpotifyLoginStatus:
+        return self.sp.auth_manager.status()
+
+    def login_url(self) -> str:
+        return self.sp.auth_manager.get_authorize_url()
+
+    def log_in(self, redirected_url: str) -> None:
+        self.sp.auth_manager.sign_in(redirected_url)
 
     def lookup_track(self, spotify_id: str) -> TrackSummary:
         return TrackSummary.from_track(self.get_track(spotify_id))

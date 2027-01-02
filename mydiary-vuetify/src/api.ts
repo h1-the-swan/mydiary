@@ -464,6 +464,16 @@ export interface SpellingBeeWordRead {
   part_of_speech?: string | null;
 }
 
+export interface SpotifyLoginRequest {
+  redirected_url: string;
+}
+
+export interface SpotifyLoginStatus {
+  signed_in: boolean;
+  expires_at?: string | null;
+  expires_soon?: boolean;
+}
+
 export interface SpotifyTrackBase {
   spotify_id: string;
   name: string;
@@ -1361,6 +1371,78 @@ export const getSearchSpotifyTracksUrl = (params: SearchSpotifyTracksParams,) =>
     url: `/spotify/tracks/search`,
     baseURL: '',
     params,
+
+  });
+}
+
+/**
+ * @summary Get Spotify Login Status
+ */
+export const getSpotifyLoginStatus = (
+     options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<SpotifyLoginStatus>> => {
+    return axios.get(
+      `/spotify/login`,options
+    );
+  }
+export const getGetSpotifyLoginStatusUrl = () => {
+
+  return axios.create({
+    baseURL: '',
+    params: null,
+  }).getUri({
+    url: `/spotify/login`,
+    baseURL: '',
+
+
+  });
+}
+
+/**
+ * Finish a sign-in, and report the status of the new login.
+ * @summary Log In To Spotify
+ */
+export const logInToSpotify = (
+    spotifyLoginRequest: SpotifyLoginRequest, options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<SpotifyLoginStatus>> => {
+    return axios.post(
+      `/spotify/login`,
+      spotifyLoginRequest,options
+    );
+  }
+export const getLogInToSpotifyUrl = () => {
+
+  return axios.create({
+    baseURL: '',
+    params: null,
+  }).getUri({
+    url: `/spotify/login`,
+    baseURL: '',
+
+
+  });
+}
+
+/**
+ * @summary Get Spotify Login Url
+ */
+export const getSpotifyLoginUrl = (
+     options?: AxiosRequestConfig
+ ): Promise<AxiosResponse<string>> => {
+    return axios.get(
+      `/spotify/login/url`,{
+    ...options,}
+    );
+  }
+export const getGetSpotifyLoginUrlUrl = () => {
+
+  return axios.create({
+    baseURL: '',
+    params: null,
+  }).getUri({
+    url: `/spotify/login/url`,
+    baseURL: '',
+
 
   });
 }
@@ -3142,6 +3224,9 @@ export type ReadSpotifyHistoryResult = AxiosResponse<SpotifyTrackHistoryRead[]>
 export type SpotifyHistoryCountResult = AxiosResponse<number>
 export type LookupSpotifyTrackResult = AxiosResponse<TrackSummaryRead>
 export type SearchSpotifyTracksResult = AxiosResponse<TrackSummaryRead[]>
+export type GetSpotifyLoginStatusResult = AxiosResponse<SpotifyLoginStatus>
+export type LogInToSpotifyResult = AxiosResponse<SpotifyLoginStatus>
+export type GetSpotifyLoginUrlResult = AxiosResponse<string>
 export type GetSpotifyImageUrlResult = AxiosResponse<string>
 export type SpotifySaveRecentTracksToDatabaseResult = AxiosResponse<number>
 export type JoplinGetNoteIdResult = AxiosResponse<string>

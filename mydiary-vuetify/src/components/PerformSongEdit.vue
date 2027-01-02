@@ -50,6 +50,12 @@
                                         </template>
                                     </v-list-item>
                                 </template>
+                                <template v-if="searchResults.length" #append-item>
+                                    <spotify-attribution
+                                        class="px-4 py-2"
+                                        :search="searchText"
+                                    />
+                                </template>
                             </v-autocomplete>
                         </v-col>
                         <v-col cols="12" sm="6" md="4">
@@ -198,6 +204,7 @@ import {
 } from '@/api'
 import { isAxiosError } from 'axios'
 import { useAppStore } from '@/store/app'
+import SpotifyAttribution from '@/components/SpotifyAttribution.vue'
 import TagChips from '@/components/TagChips.vue'
 import { fromDateStr, toDateStr } from '@/util'
 import { useRouter } from 'vue-router'

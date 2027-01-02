@@ -32,6 +32,8 @@ The song-practice workflow (per-instrument ChordPro sheets, the fading practice 
 
 Filling a PerformSong's name and artist from Spotify (lookup by pasted ID, the "Find on Spotify" search, and storing the Reference Recording's track row on save) is documented in [performsong-spotify.md](performsong-spotify.md).
 
+The Spotify login, which expires and has to be renewed, is documented in [spotify-login.md](spotify-login.md).
+
 ### Diary Days and Source Syncs
 
 The terms Source and Source Sync are defined in [CONTEXT.md](../CONTEXT.md). Building a Diary Day and syncing its Sources are separate steps:

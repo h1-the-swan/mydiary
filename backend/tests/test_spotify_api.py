@@ -10,10 +10,10 @@ from spotipy.oauth2 import SpotifyOauthError
 import mydiary.api
 from mydiary.api import app, get_mydiary_spotify_or_none, get_session
 from mydiary.models import PerformSong, SpotifyTrack
+from mydiary.spotify_login import SpotifyLoginFailed, SpotifyLoginStatus, SpotifyUnavailable
 from mydiary.spotify_connector import (
     MyDiarySpotify,
     SpotifyTrackNotFound,
-    SpotifyUnavailable,
     TrackSummary,
     normalize_spotify_id,
 )
@@ -313,3 +313,36 @@ class TestUpdatePerformSong:
         r = self.patch(client, song, spotify_id=ORCHARD.spotify_id)
         assert r.status_code == 200, r.text
         assert r.json()["spotify_id"] == ORCHARD.spotify_id
+
+
+class TestSpotifyLogin:
+    def test_signs_in_and_reports_the_new_status(self, client, fake_spotify, monkeypatch):
+        pasted = []
+        monkeypatch.setattr(fake_spotify, "log_in", pasted.append, raising=False)
+        monkeypatch.setattr(
+            fake_spotify, "login_status", lambda: SpotifyLoginStatus(signed_in=True)
+        )
+        url = "https://app.example/callback?code=fake-code"
+        r = client.post("/spotify/login", json={"redirected_url": url})
+        assert r.status_code == 200, r.text
+        assert r.json() == {"signed_in": True, "expires_at": None, "expires_soon": False}
+        assert pasted == [url]
+
+    @pytest.mark.parametrize("error,status_code", [
+        (SpotifyLoginFailed("Invalid authorization code"), 400),
+        (SpotifyUnavailable("no network"), 502),
+    ])
+    def test_sign_in_errors(self, client, fake_spotify, monkeypatch, error, status_code):
+        def fail(url):
+            raise error
+
+        monkeypatch.setattr(fake_spotify, "log_in", fail)
+        r = client.post("/spotify/login", json={"redirected_url": "x"})
+        assert r.status_code == status_code
+
+    def test_status_when_spotify_is_down_is_502(self, client, fake_spotify, monkeypatch):
+        def fail():
+            raise SpotifyUnavailable("no network")
+
+        monkeypatch.setattr(fake_spotify, "login_status", fail)
+        assert client.get("/spotify/login").status_code == 502

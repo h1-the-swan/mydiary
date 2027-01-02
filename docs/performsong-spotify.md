@@ -8,7 +8,8 @@ form looks tracks up, the two routes behind it, and what saving does with the
 ID.
 
 All Spotify calls go through the backend, which holds the OAuth token in
-`MyDiarySpotify`. The frontend only talks to the routes below.
+`MyDiarySpotify` (see [spotify-login.md](spotify-login.md)). The frontend only
+talks to the routes below.
 
 ## The form
 
@@ -102,7 +103,6 @@ The save routes use `get_mydiary_spotify_or_none`, which returns None where
   `EOFError` in the container. `_check_token()` catches the missing token
   first, and `UNAVAILABLE_ERRORS` includes `EOFError` as a backstop; both end up
   as `SpotifyUnavailable`.
-- `SpotifyOAuth` is built with `requests_timeout=5`.
 - The routes' client is built with `retries=0, status_retries=0`. With
   spotipy's default retries, urllib3 honours `Retry-After`, so a 429 could hold
   a request open for as long as Spotify asks. Without them a 429 fails at once
@@ -113,7 +113,7 @@ The save routes use `get_mydiary_spotify_or_none`, which returns None where
 | File | Covers |
 |---|---|
 | `tests/test_spotify.py` | `TrackSummary.from_track`, `lookup_track` (and through it `get_track`) and `search_tracks` against a fake `sp`, including the error mapping and the missing-token case |
-| `tests/test_spotify_api.py` | both routes and the save path, with the connector dependency overridden by a fake |
+| `tests/test_spotify_api.py` | the lookup, search and login routes and the save path, with the connector dependency overridden by a fake |
 | `tests/test_api.py` | its client overrides `get_mydiary_spotify_or_none` to None, keeping its PerformSong tests away from Spotify |
 
 The tests added for this feature use invented names and fake IDs and never

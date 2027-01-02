@@ -248,10 +248,8 @@ function over [lrclib.net](https://lrclib.net). The service is open data and
 needs no key; it asks clients to identify themselves, so requests send
 `User-Agent: mydiary (https://github.com/h1-the-swan/mydiary)`.
 
-`GET /api/get` matches on track, artist and duration and returns one record or
-404. The duration comes from the Spotify API at lookup time, by the song's
-`spotify_id`; when there is none the lookup falls back to `GET /api/search` and
-picks the closest usable result, preferring the song's own artist over covers.
+The lookup searches `GET /api/search` by the song's name and artist and takes
+the first usable result, preferring the song's own artist over covers.
 Instrumental and empty records are skipped. Synced lyrics are ignored. Nothing
 is cached — the lyrics go straight into a sheet the user then edits — and the
 route returns 404 when there is no match and 502 when LRCLIB cannot be reached.
@@ -350,7 +348,7 @@ The four tables were added by alembic revision `64fa81d8c2b8`.
 | `tests/test_song_practice.py` | the level rules with no database: the threshold, up and down transitions, the `memorized` ceiling, stumbles breaking a streak, overrides and continuing from them; and the diary lines |
 | `tests/test_songs.py` | the tables and their constraints, key and capo inheritance, deleting a sheet while keeping its runs, run validation, the level gathering, the history move including the merge case, and `runs_for_day` in the day's timezone |
 | `tests/test_song_practice_api.py` | every route, including the 409, the 422s, lyrics-only runs, the override round trip, the rename and the learning queue |
-| `tests/test_lrclib.py` | the connector against a fake `requests`: the exact match, the search fallback, artist preference, skipped instrumentals, errors. A live lookup is marked `external_api` |
+| `tests/test_lrclib.py` | the connector against a fake `requests`: the search, artist preference, skipped instrumentals, errors. A live lookup is marked `external_api` |
 | `tests/test_mydiary_day_practice.py` | the Practice section's Markdown, its absence on a day with no runs, and a refresh adding it to an existing note or replacing it (against `InMemoryJoplin`) |
 | `src/chordpro.test.ts` | the parser, the importers (including the chord-vs-lyric case), keys and transposition, the directive editing and the fading masks |
 | `src/chords.test.ts` | chord lookup across spellings and suffixes, and the svguitar conversion including barres |

@@ -43,6 +43,11 @@
         >
           Learned {{ fromDateStr(performSong.learned_date).toLocaleDateString() }}
         </p>
+        <spotify-attribution
+          v-if="performSong.spotify_id"
+          class="mt-4"
+          :track-id="performSong.spotify_id"
+        />
       </div>
     </div>
 
@@ -57,6 +62,7 @@
 <script lang="ts" setup>
 import { PerformSongRead } from '@/api';
 import { md } from '@/markdown';
+import SpotifyAttribution from '@/components/SpotifyAttribution.vue';
 import TagChips from '@/components/TagChips.vue';
 import { fromDateStr } from '@/util';
 defineProps<{

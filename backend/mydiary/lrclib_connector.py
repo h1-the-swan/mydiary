@@ -3,10 +3,11 @@
 DESCRIPTION = """Look up a song's plain lyrics on LRCLIB (lrclib.net).
 
 LRCLIB is open data with no key. It asks clients to identify themselves in the
-User-Agent. `/api/get` matches on track, artist and duration and returns one
-record or 404; `/api/search` is the looser fallback. Lookups are on demand only
-(starting a sheet), and nothing is cached: the lyrics end up in the sheet the
-user edits."""
+User-Agent. Lookups go through `/api/search`, by the song's name and artist only:
+nothing is fetched from Spotify for them, such as a track's length, because
+Spotify's developer terms restrict passing its data to other services. They are
+on demand only (starting a sheet), and nothing is cached: the lyrics end up in
+the sheet the user edits."""
 
 from dataclasses import dataclass
 from typing import List, Optional
@@ -46,7 +47,7 @@ def _to_lyrics(record: dict) -> LrclibLyrics:
     )
 
 
-def _pick(records: List[dict], artist_name: Optional[str], duration_s: Optional[float]) -> Optional[dict]:
+def _pick(records: List[dict], artist_name: Optional[str]) -> Optional[dict]:
     usable = [r for r in records if _usable(r)]
     if artist_name:
         # search matches covers too; the artist's own recording wins when there is one
@@ -54,39 +55,16 @@ def _pick(records: List[dict], artist_name: Optional[str], duration_s: Optional[
             r for r in usable if (r.get("artistName") or "").lower() == artist_name.lower()
         ]
         usable = same_artist or usable
-    if not usable:
-        return None
-    if duration_s is not None:
-        return min(usable, key=lambda r: abs(float(r.get("duration") or 0) - duration_s))
-    return usable[0]
+    return usable[0] if usable else None
 
 
 def fetch_lyrics(
     track_name: str,
     artist_name: Optional[str],
-    duration_s: Optional[float] = None,
     timeout: int = DEFAULT_TIMEOUT,
 ) -> Optional[LrclibLyrics]:
     """Plain lyrics for a song, or None if LRCLIB has none usable."""
     headers = {"User-Agent": USER_AGENT}
-    if artist_name and duration_s is not None:
-        resp = requests.get(
-            f"{LRCLIB_API_URL}/get",
-            params={
-                "track_name": track_name,
-                "artist_name": artist_name,
-                "duration": round(duration_s),
-            },
-            headers=headers,
-            timeout=timeout,
-        )
-        if resp.status_code == 200:
-            record = resp.json()
-            if _usable(record):
-                return _to_lyrics(record)
-        elif resp.status_code != 404:
-            resp.raise_for_status()
-
     params = {"track_name": track_name}
     if artist_name:
         params["artist_name"] = artist_name
@@ -94,7 +72,7 @@ def fetch_lyrics(
         f"{LRCLIB_API_URL}/search", params=params, headers=headers, timeout=timeout
     )
     resp.raise_for_status()
-    picked = _pick(resp.json() or [], artist_name, duration_s)
+    picked = _pick(resp.json() or [], artist_name)
     if picked is None:
         logger.debug("no usable LRCLIB lyrics for %s / %s", track_name, artist_name)
         return None

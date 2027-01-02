@@ -110,10 +110,10 @@ from . import spelling_bee
 from . import songs
 from . import lrclib_connector
 from .dictionary_connector import fetch_definition
+from .spotify_login import SpotifyLoginFailed, SpotifyLoginStatus, SpotifyUnavailable
 from .spotify_connector import (
     MyDiarySpotify,
     SpotifyTrackNotFound,
-    SpotifyUnavailable,
     TrackSummary,
     normalize_spotify_id,
 )
@@ -690,10 +690,8 @@ if not apscheduler_logger.handlers:
 
 
 def scheduler_is_enabled() -> bool:
-    # On by default. A second stack (a git worktree) turns it off, because both
-    # stacks would poll Spotify hourly against one shared token cache file, and
-    # a refresh by one invalidates the other's token. See
-    # docker-compose.worktree.yaml.
+    # On by default. A second stack (a git worktree) turns it off; why is in
+    # docs/worktrees.md.
     return os.getenv("MYDIARY_ENABLE_SCHEDULER", "1").lower() not in (
         "0",
         "false",
@@ -1199,6 +1197,53 @@ def search_spotify_tracks(
         logger.warning(f"Spotify search failed: {e}")
         raise HTTPException(status_code=502, detail="Spotify is unavailable")
     return _with_used_by(session, summaries)
+
+
+class SpotifyLoginRequest(SQLModel):
+    redirected_url: str
+
+
+@app.get(
+    "/spotify/login",
+    operation_id="getSpotifyLoginStatus",
+    response_model=SpotifyLoginStatus,
+)
+def get_spotify_login_status(
+    mydiary_spotify: MyDiarySpotify = Depends(get_mydiary_spotify),
+):
+    try:
+        return mydiary_spotify.login_status()
+    except SpotifyUnavailable as e:
+        logger.warning(f"Spotify login check failed: {e}")
+        raise HTTPException(status_code=502, detail="Spotify is unavailable")
+
+
+@app.get("/spotify/login/url", operation_id="getSpotifyLoginUrl", response_model=str)
+def get_spotify_login_url(
+    mydiary_spotify: MyDiarySpotify = Depends(get_mydiary_spotify),
+):
+    return mydiary_spotify.login_url()
+
+
+# the address goes in the body because query strings end up in the access log
+@app.post(
+    "/spotify/login",
+    operation_id="logInToSpotify",
+    response_model=SpotifyLoginStatus,
+)
+def log_in_to_spotify(
+    login: SpotifyLoginRequest,
+    mydiary_spotify: MyDiarySpotify = Depends(get_mydiary_spotify),
+):
+    """Finish a sign-in, and report the status of the new login."""
+    try:
+        mydiary_spotify.log_in(login.redirected_url)
+        return mydiary_spotify.login_status()
+    except SpotifyLoginFailed as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except SpotifyUnavailable as e:
+        logger.warning(f"Spotify login failed: {e}")
+        raise HTTPException(status_code=502, detail="Spotify is unavailable")
 
 
 @app.get(
@@ -2396,17 +2441,6 @@ def list_learning_songs(*, session: Session = Depends(get_session)):
     return rows
 
 
-def _spotify_duration_s(spotify_id: str) -> Optional[float]:
-    # best effort: without a duration the LRCLIB match is only looser
-    try:
-        from .spotify_connector import MyDiarySpotify
-
-        return MyDiarySpotify().sp.track(spotify_id)["duration_ms"] / 1000
-    except Exception as e:
-        logger.warning(f"no Spotify duration for {spotify_id}: {e}")
-        return None
-
-
 @app.get(
     "/performsongs/{perform_song_id}/lyrics/lrclib",
     operation_id="lookupLrclibLyrics",
@@ -2416,9 +2450,8 @@ def lookup_lrclib_lyrics(
     *, session: Session = Depends(get_session), perform_song_id: int
 ):
     song = _get_song_or_404(session, perform_song_id)
-    duration = _spotify_duration_s(song.spotify_id) if song.spotify_id else None
     try:
-        found = lrclib_connector.fetch_lyrics(song.name, song.artist_name, duration)
+        found = lrclib_connector.fetch_lyrics(song.name, song.artist_name)
     except requests.RequestException as e:
         raise HTTPException(status_code=502, detail=f"LRCLIB lookup failed: {e}")
     if found is None:
